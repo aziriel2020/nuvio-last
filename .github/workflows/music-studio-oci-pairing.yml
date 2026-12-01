@@ -1,11 +1,100 @@
-name: Oracle Studio deployment retired
+name: Check web routing for the Studio
 on:
-  workflow_dispatch:
+  push:
+    branches: [music-studio-oci-20261201]
 permissions:
   contents: read
+concurrency:
+  group: music-studio-oci-diagnostic-20261201
+  cancel-in-progress: false
+
 jobs:
-  retired:
-    if: ${{ false }}
+  deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - run: echo 'The verified temporary deployment is complete.'
+      - name: Checkout deployment branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Check DNS and Caddy without changes
+        shell: bash
+        env:
+          ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
+          ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
+          TARGET: ubuntu@141.145.215.202
+          ARCHIVE_SHA256: c25f7e8cf75758fd71ca945326e501999c16fbad17cab8441a8c2f97083de25c
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          stage=$(mktemp -d "$RUNNER_TEMP/music-studio.XXXXXXXX")
+          trap 'rm -rf -- "$stage"' EXIT
+
+          python3 - "$stage/ssh.key" <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          raw = os.environ.get("ORACLE_SSH_PRIVATE_KEY", "").strip()
+          candidates = [raw]
+          try:
+              value = json.loads(raw)
+              if isinstance(value, str):
+                  candidates.append(value)
+          except (TypeError, ValueError):
+              pass
+          for value in list(candidates):
+              try:
+                  candidates.append(base64.b64decode(value, validate=True).decode())
+              except (ValueError, UnicodeError):
+                  pass
+          for value in candidates:
+              normalized = value.replace("\\r", "").replace("\\n", "\n").replace("\r", "")
+              match = re.search(
+                  r"-----BEGIN ((?:OPENSSH |RSA )?PRIVATE KEY)-----\s*(.*?)\s*-----END \1-----",
+                  normalized, re.S,
+              )
+              if match:
+                  kind = match.group(1)
+                  material = ''.join(match.group(2).split())
+                  if material and re.fullmatch(r"[A-Za-z0-9+/=]+", material):
+                      lines = [material[n:n+64] for n in range(0, len(material), 64)]
+                      Path(sys.argv[1]).write_text(f"-----BEGIN {kind}-----\n" + "\n".join(lines)
+                                                   + f"\n-----END {kind}-----\n")
+                      break
+          else:
+              raise SystemExit("The existing Oracle SSH identity is unavailable or has an unsupported format.")
+          PY
+          unset ORACLE_SSH_PRIVATE_KEY
+          ssh-keygen -y -f "$stage/ssh.key" > "$stage/ssh.pub"
+
+          case "${ORACLE_SSH_KNOWN_HOSTS:-}" in
+            '') touch "$stage/known_hosts"; strict=accept-new ;;
+            *) printf '%s\n' "$ORACLE_SSH_KNOWN_HOSTS" > "$stage/known_hosts"; strict=yes ;;
+          esac
+          unset ORACLE_SSH_KNOWN_HOSTS
+          ssh_args=(-i "$stage/ssh.key" -o IdentitiesOnly=yes -o BatchMode=yes
+                    -o ConnectTimeout=12 -o ServerAliveInterval=20 -o ServerAliveCountMax=3
+                    -o "StrictHostKeyChecking=$strict" -o "UserKnownHostsFile=$stage/known_hosts")
+
+          ssh "${ssh_args[@]}" "$TARGET" 'bash -s' <<'REMOTE'
+          set -Eeuo pipefail
+          caddy version
+          systemctl is-active --quiet caddy.service
+          test -f /etc/caddy/Caddyfile
+          printf 'Caddyfile valid path\n'
+          if grep -Eq '^import[[:space:]]+' /etc/caddy/Caddyfile; then
+              echo 'Caddyfile imports exist'
+          else
+              echo 'Caddyfile uses inline site blocks'
+          fi
+          getent ahostsv4 studio.141-145-215-202.nip.io | awk 'NR==1 {print "Studio DNS:",$1}'
+          curl --noproxy '*' -fsS http://127.0.0.1:18750/api/session
+          echo
+          systemctl is-active --quiet nuvio.service
+          systemctl is-active --quiet flight-radar-gateway.service
+          REMOTE
