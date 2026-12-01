@@ -1,29 +1,24 @@
-name: Deploy Music Publisher Studio to Oracle
+name: Check Music Publisher Studio installation on Oracle
 on:
   push:
     branches: [music-studio-oci-20261201]
 permissions:
   contents: read
 concurrency:
-  group: music-studio-oci-20261201
+  group: music-studio-oci-diagnostic-20261201
   cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
       - name: Checkout deployment branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
 
-      - name: Install encryption client
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends age
-
-      - name: Protect staging identity or install studio
+      - name: Inspect installer and service state
         shell: bash
         env:
           ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
@@ -86,46 +81,24 @@ jobs:
                     -o ConnectTimeout=12 -o ServerAliveInterval=20 -o ServerAliveCountMax=3
                     -o "StrictHostKeyChecking=$strict" -o "UserKnownHostsFile=$stage/known_hosts")
 
-          if [[ ! -e studio.zip.age && ! -e studio-identity.age ]]; then
-              ssh "${ssh_args[@]}" "$TARGET" 'set -e; sudo -n true; uname -sm; systemctl is-active nuvio.service; df -h /opt'
-              age-keygen -o "$stage/identity" 2>"$stage/keygen.log"
-              mkdir -p stage-public
-              age-keygen -y "$stage/identity" > stage-public/studio-recipient.txt
-              age -R "$stage/ssh.pub" -o stage-public/studio-identity.age "$stage/identity"
-              exit 0
-          fi
-          [[ -s studio.zip.age && -s studio-identity.age ]] ||
-              { echo 'Both encrypted staging files are required.' >&2; exit 2; }
-          age -d -i "$stage/ssh.key" -o "$stage/identity" studio-identity.age
-          age -d -i "$stage/identity" -o "$stage/Studio.zip" studio.zip.age
-          printf '%s  %s\n' "$ARCHIVE_SHA256" "$stage/Studio.zip" | sha256sum --check --status
-
-          remote=$(ssh "${ssh_args[@]}" "$TARGET" 'umask 077; mktemp -d /tmp/music-studio.XXXXXXXX')
-          [[ "$remote" =~ ^/tmp/music-studio\.[A-Za-z0-9]{8}$ ]] || {
-              echo 'The server returned an invalid staging directory.' >&2; exit 2;
-          }
-          clean_remote() {
-              ssh "${ssh_args[@]}" "$TARGET" "rm -rf -- '$remote'" || true
-              rm -rf -- "$stage"
-          }
-          trap clean_remote EXIT
-          scp "${ssh_args[@]}" "$stage/Studio.zip" "$TARGET:$remote/Studio.zip"
-          ssh "${ssh_args[@]}" "$TARGET" "bash -s -- '$remote' '$ARCHIVE_SHA256'" <<'REMOTE'
+          ssh "${ssh_args[@]}" "$TARGET" 'bash -s' <<'REMOTE'
           set -Eeuo pipefail
-          stage=$1
-          checksum=$2
-          printf '%s  %s\n' "$checksum" "$stage/Studio.zip" | sha256sum --check --status
-          python3 -m zipfile -e "$stage/Studio.zip" "$stage"
-          cd "$stage/Music-Publisher-Studio"
-          sudo -n bash deploy/oci/install.sh
-          curl --noproxy '*' -fsS http://127.0.0.1:18750/api/session
-          systemctl is-active music-publisher-studio.service nuvio.service caddy.service
+          date -u
+          . /etc/os-release
+          printf 'OS: %s %s\n' "$ID" "$VERSION_ID"
+          df -h /opt
+          free -m
+          echo "Studio and existing service state"
+          for name in music-publisher-studio music-publisher-studio-display nuvio caddy flight-radar-gateway; do
+              printf '%s: ' "$name"
+              systemctl is-active "$name.service" || true
+          done
+          echo "Studio display journal"
+          sudo -n journalctl -u music-publisher-studio-display.service -n 35 --no-pager -o cat
+          echo "Current installer processes (names and elapsed seconds)"
+          ps -eo pid,ppid,etimes,stat,comm | awk 'NR==1 || $5 ~ /^(apt|apt-get|dpkg|https?|Xvfb|chromium|python3|node|curl|pip|unattended-upgr|needrestart)$/'
+          if [[ -d /opt/music-publisher-studio/releases ]]; then
+              echo "Studio release staging directory"
+              ls -1 /opt/music-publisher-studio/releases
+          fi
           REMOTE
-
-      - name: Publish ephemeral encryption recipient
-        if: ${{ hashFiles('stage-public/studio-recipient.txt') != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: studio-oci-encryption
-          path: stage-public
-          retention-days: 1
