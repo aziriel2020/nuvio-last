@@ -29,7 +29,7 @@ jobs:
           ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
           ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
           TARGET: ubuntu@141.145.215.202
-          ARCHIVE_SHA256: 7fa603f35eb54a81bec1c9574a387e36219eadf817a00374f34c5edbfa58b8f3
+          ARCHIVE_SHA256: c25f7e8cf75758fd71ca945326e501999c16fbad17cab8441a8c2f97083de25c
         run: |
           set -Eeuo pipefail
           umask 077
