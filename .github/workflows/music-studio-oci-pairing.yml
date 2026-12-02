@@ -1,30 +1,36 @@
-name: Check web routing for the Studio
+name: Publish Music Publisher Studio over HTTPS
 on:
   push:
     branches: [music-studio-oci-20261201]
 permissions:
   contents: read
 concurrency:
-  group: music-studio-oci-diagnostic-20261201
+  group: music-studio-oci-20261201
   cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
       - name: Checkout deployment branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
 
-      - name: Check DNS and Caddy without changes
+      - name: Install encryption client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age
+
+      - name: Protect staging identity or install studio
         shell: bash
         env:
           ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
           ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
           TARGET: ubuntu@141.145.215.202
-          ARCHIVE_SHA256: c25f7e8cf75758fd71ca945326e501999c16fbad17cab8441a8c2f97083de25c
+          SETUP_SHA256: cda90055eeb47ee014c00daea639d03a894892c2373f30b9b1efefea6ec381de
+          ARCHIVE_SHA256: 75543cd01bd8debb3a23e5a1a368f99153532f4d0514507b1f63db26eea0fc07
         run: |
           set -Eeuo pipefail
           umask 077
@@ -81,20 +87,56 @@ jobs:
                     -o ConnectTimeout=12 -o ServerAliveInterval=20 -o ServerAliveCountMax=3
                     -o "StrictHostKeyChecking=$strict" -o "UserKnownHostsFile=$stage/known_hosts")
 
-          ssh "${ssh_args[@]}" "$TARGET" 'bash -s' <<'REMOTE'
-          set -Eeuo pipefail
-          caddy version
-          systemctl is-active --quiet caddy.service
-          test -f /etc/caddy/Caddyfile
-          printf 'Caddyfile valid path\n'
-          if grep -Eq '^import[[:space:]]+' /etc/caddy/Caddyfile; then
-              echo 'Caddyfile imports exist'
-          else
-              echo 'Caddyfile uses inline site blocks'
+          if [[ ! -e studio.zip.age && ! -e studio-identity.age ]]; then
+              ssh "${ssh_args[@]}" "$TARGET" 'set -e; sudo -n true; uname -sm; systemctl is-active nuvio.service; df -h /opt'
+              age-keygen -o "$stage/identity" 2>"$stage/keygen.log"
+              mkdir -p stage-public
+              age-keygen -y "$stage/identity" > stage-public/studio-recipient.txt
+              age -R "$stage/ssh.pub" -o stage-public/studio-identity.age "$stage/identity"
+              exit 0
           fi
-          getent ahostsv4 studio.141-145-215-202.nip.io | awk 'NR==1 {print "Studio DNS:",$1}'
+          [[ -s studio.zip.age && -s studio-identity.age ]] ||
+              { echo 'Both encrypted staging files are required.' >&2; exit 2; }
+          age -d -i "$stage/ssh.key" -o "$stage/identity" studio-identity.age
+          age -d -i "$stage/identity" -o "$stage/Studio.zip" studio.zip.age
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$stage/Studio.zip" | sha256sum --check --status
+
+          remote=$(ssh "${ssh_args[@]}" "$TARGET" 'umask 077; mktemp -d /tmp/music-studio.XXXXXXXX')
+          [[ "$remote" =~ ^/tmp/music-studio\.[A-Za-z0-9]{8}$ ]] || {
+              echo 'The server returned an invalid staging directory.' >&2; exit 2;
+          }
+          clean_remote() {
+              ssh "${ssh_args[@]}" "$TARGET" "rm -rf -- '$remote'" || true
+              rm -rf -- "$stage"
+          }
+          trap clean_remote EXIT
+          scp "${ssh_args[@]}" "$stage/Studio.zip" "$TARGET:$remote/Studio.zip"
+          ssh "${ssh_args[@]}" "$TARGET" "bash -s -- '$remote' '$ARCHIVE_SHA256' '$SETUP_SHA256'" <<'REMOTE'
+          set -Eeuo pipefail
+          stage=$1
+          checksum=$2
+          printf '%s  %s\n' "$checksum" "$stage/Studio.zip" | sha256sum --check --status
+          python3 -m zipfile -e "$stage/Studio.zip" "$stage"
+          cd "$stage/Music-Publisher-Studio"
+          sudo -n bash deploy/oci/enable-public.sh "$3"
           curl --noproxy '*' -fsS http://127.0.0.1:18750/api/session
-          echo
-          systemctl is-active --quiet nuvio.service
-          systemctl is-active --quiet flight-radar-gateway.service
+          systemctl is-active music-publisher-studio.service nuvio.service caddy.service
           REMOTE
+          echo 'Checking public DNS, valid HTTPS and administrator setup from outside Oracle'
+          curl --noproxy '*' --max-time 15 -fsS https://studio.141-145-215-202.nip.io/api/session |
+              python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["hosted"] and not d["authenticated"]; print("Public Studio HTTPS reachable.")'
+          for path in /api/dashboard /distro-vnc/vnc.html /distro-vnc/websockify; do
+              [[ $(curl --noproxy '*' --max-time 15 -sS -o /dev/null -w '%{http_code}' "https://studio.141-145-215-202.nip.io$path") == 401 ]]
+          done
+          code=$(curl --noproxy '*' --max-time 15 -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+              --data '{"password":"invalid-probe-no-setup-code"}' https://studio.141-145-215-202.nip.io/api/setup)
+          [[ "$code" == 403 || "$code" == 409 ]]
+          echo 'Public setup gate and authentication checks passed.'
+
+      - name: Publish ephemeral encryption recipient
+        if: ${{ hashFiles('stage-public/studio-recipient.txt') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: studio-oci-encryption
+          path: stage-public
+          retention-days: 1
