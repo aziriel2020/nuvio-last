@@ -5,13 +5,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: music-studio-oci-diagnostic-20261201
+  group: music-studio-oci-20261201
   cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Checkout deployment branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
