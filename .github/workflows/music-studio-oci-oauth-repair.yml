@@ -1,0 +1,111 @@
+name: Deploy Studio OAuth consent repair
+on:
+  push:
+    branches: [music-studio-oci-20261201]
+permissions:
+  contents: read
+concurrency:
+  group: music-studio-oci-20261201
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout deployment branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install encryption client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age
+
+      - name: Back up Studio and repair consent with Chromium verification
+        shell: bash
+        env:
+          ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
+          ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
+          TARGET: ubuntu@141.145.215.202
+          ARCHIVE_SHA256: 171c7784b212a794116c635479b9a9a3354dcfc636553183a405ed48edc04b87
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          stage=$(mktemp -d "$RUNNER_TEMP/music-studio.XXXXXXXX")
+          trap 'rm -rf -- "$stage"' EXIT
+
+          python3 - "$stage/ssh.key" <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          raw = os.environ.get("ORACLE_SSH_PRIVATE_KEY", "").strip()
+          candidates = [raw]
+          try:
+              value = json.loads(raw)
+              if isinstance(value, str):
+                  candidates.append(value)
+          except (TypeError, ValueError):
+              pass
+          for value in list(candidates):
+              try:
+                  candidates.append(base64.b64decode(value, validate=True).decode())
+              except (ValueError, UnicodeError):
+                  pass
+          for value in candidates:
+              normalized = value.replace("\\r", "").replace("\\n", "\n").replace("\r", "")
+              match = re.search(
+                  r"-----BEGIN ((?:OPENSSH |RSA )?PRIVATE KEY)-----\s*(.*?)\s*-----END \1-----",
+                  normalized, re.S,
+              )
+              if match:
+                  kind = match.group(1)
+                  material = ''.join(match.group(2).split())
+                  if material and re.fullmatch(r"[A-Za-z0-9+/=]+", material):
+                      lines = [material[n:n+64] for n in range(0, len(material), 64)]
+                      Path(sys.argv[1]).write_text(f"-----BEGIN {kind}-----\n" + "\n".join(lines)
+                                                   + f"\n-----END {kind}-----\n")
+                      break
+          else:
+              raise SystemExit("The existing Oracle SSH identity is unavailable or has an unsupported format.")
+          PY
+          unset ORACLE_SSH_PRIVATE_KEY
+          ssh-keygen -y -f "$stage/ssh.key" > "$stage/ssh.pub"
+
+          case "${ORACLE_SSH_KNOWN_HOSTS:-}" in
+            '') touch "$stage/known_hosts"; strict=accept-new ;;
+            *) printf '%s\n' "$ORACLE_SSH_KNOWN_HOSTS" > "$stage/known_hosts"; strict=yes ;;
+          esac
+          unset ORACLE_SSH_KNOWN_HOSTS
+          ssh_args=(-i "$stage/ssh.key" -o IdentitiesOnly=yes -o BatchMode=yes
+                    -o ConnectTimeout=12 -o ServerAliveInterval=20 -o ServerAliveCountMax=3
+                    -o "StrictHostKeyChecking=$strict" -o "UserKnownHostsFile=$stage/known_hosts")
+
+          age -d -i "$stage/ssh.key" -o "$stage/identity" studio-identity.age
+          age -d -i "$stage/identity" -o "$stage/Repair.zip" oauth-repair.zip.age
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$stage/Repair.zip" | sha256sum --check --status
+          remote=$(ssh "${ssh_args[@]}" "$TARGET" 'umask 077; mktemp -d /tmp/music-studio.XXXXXXXX')
+          [[ "$remote" =~ ^/tmp/music-studio\.[A-Za-z0-9]{8}$ ]]
+          clean_remote() {
+              ssh "${ssh_args[@]}" "$TARGET" "rm -rf -- '$remote'" || true
+              rm -rf -- "$stage"
+          }
+          trap clean_remote EXIT
+          scp "${ssh_args[@]}" "$stage/Repair.zip" "$TARGET:$remote/Repair.zip"
+          ssh "${ssh_args[@]}" "$TARGET" "bash -s -- '$remote' '$ARCHIVE_SHA256'" <<'REMOTE'
+          set -Eeuo pipefail
+          stage=$1
+          printf '%s  %s\n' "$2" "$stage/Repair.zip" | sha256sum --check --status
+          python3 -m zipfile -e "$stage/Repair.zip" "$stage/payload"
+          sudo -n bash "$stage/payload/apply-oauth-repair.sh" "$stage/payload"
+          REMOTE
+          base=https://studio.141-145-215-202.nip.io
+          curl --noproxy '*' -fsS --max-time 12 "$base/.well-known/oauth-authorization-server" |
+              python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["issuer"]==sys.argv[1] and j["code_challenge_methods_supported"]==["S256"]' "$base"
+          [[ $(curl --noproxy '*' -sS --max-time 12 -o /dev/null -w '%{http_code}' "$base/chatgpt/mcp") == 401 ]]
+          echo 'Independent GitHub runner confirmed public OAuth discovery and MCP protection.'
