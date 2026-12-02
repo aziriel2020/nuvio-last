@@ -1,31 +1,11 @@
-name: Verify public Studio access
+name: Oracle Studio HTTPS deployment retired
 on:
-  push:
-    branches: [music-studio-oci-20261201]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  verify:
+  retired:
+    if: ${{ false }}
     runs-on: ubuntu-latest
-    timeout-minutes: 3
     steps:
-      - name: Verify the browser page and private WebSocket gateway
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          site=https://studio.141-145-215-202.nip.io
-          page=$(mktemp)
-          trap 'rm -f -- "$page"' EXIT
-          curl --noproxy '*' -fsS --max-time 15 "$site/" > "$page"
-          grep -q '<title>Music Publisher Studio</title>' "$page"
-          asset=$(sed -n 's/.*src="\(\/assets\/[^"]\+\.js\)".*/\1/p' "$page" | head -1)
-          [[ "$asset" == /assets/*.js ]]
-          curl --noproxy '*' -fsS --max-time 15 -o /dev/null "$site$asset"
-          curl --noproxy '*' -fsS --max-time 15 "$site/api/session" |
-              python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["hosted"] and p["setup"] and not p["authenticated"]'
-          ws=$(curl --noproxy '*' --http1.1 -sS --max-time 15 -o /dev/null -w '%{http_code}' \
-              -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
-              -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$site/distro-vnc/websockify")
-          echo "Anonymous WebSocket upgrade returned HTTP $ws"
-          [[ "$ws" == 401 ]]
-          echo 'Public HTTPS page, compiled frontend and private WebSocket gateway verified.'
+      - run: echo 'The verified temporary deployment is complete.'
