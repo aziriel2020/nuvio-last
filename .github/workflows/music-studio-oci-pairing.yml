@@ -1,11 +1,130 @@
-name: Music Publisher Studio deployment complete
+name: Deploy Studio illustrations on Oracle
 on:
-  workflow_dispatch:
+  push:
+    branches: [music-studio-oci-20261201]
 permissions:
   contents: read
+concurrency:
+  group: music-studio-oci-20261201
+  cancel-in-progress: false
+
 jobs:
-  retired:
-    if: ${{ false }}
+  deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - run: echo 'Deployment complete'
+      - name: Checkout deployment branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install encryption client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age
+
+      - name: Verify and install the new Studio release
+        shell: bash
+        env:
+          ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
+          ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
+          TARGET: ubuntu@141.145.215.202
+          ARCHIVE_SHA256: 151638a6148b975294814918d471736e4b63600714c9dcdc0687157a66ed912b
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          stage=$(mktemp -d "$RUNNER_TEMP/music-studio.XXXXXXXX")
+          trap 'rm -rf -- "$stage"' EXIT
+
+          python3 - "$stage/ssh.key" <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          raw = os.environ.get("ORACLE_SSH_PRIVATE_KEY", "").strip()
+          candidates = [raw]
+          try:
+              value = json.loads(raw)
+              if isinstance(value, str):
+                  candidates.append(value)
+          except (TypeError, ValueError):
+              pass
+          for value in list(candidates):
+              try:
+                  candidates.append(base64.b64decode(value, validate=True).decode())
+              except (ValueError, UnicodeError):
+                  pass
+          for value in candidates:
+              normalized = value.replace("\\r", "").replace("\\n", "\n").replace("\r", "")
+              match = re.search(
+                  r"-----BEGIN ((?:OPENSSH |RSA )?PRIVATE KEY)-----\s*(.*?)\s*-----END \1-----",
+                  normalized, re.S,
+              )
+              if match:
+                  kind = match.group(1)
+                  material = ''.join(match.group(2).split())
+                  if material and re.fullmatch(r"[A-Za-z0-9+/=]+", material):
+                      lines = [material[n:n+64] for n in range(0, len(material), 64)]
+                      Path(sys.argv[1]).write_text(f"-----BEGIN {kind}-----\n" + "\n".join(lines)
+                                                   + f"\n-----END {kind}-----\n")
+                      break
+          else:
+              raise SystemExit("The existing Oracle SSH identity is unavailable or has an unsupported format.")
+          PY
+          unset ORACLE_SSH_PRIVATE_KEY
+          ssh-keygen -y -f "$stage/ssh.key" > "$stage/ssh.pub"
+
+          case "${ORACLE_SSH_KNOWN_HOSTS:-}" in
+            '') touch "$stage/known_hosts"; strict=accept-new ;;
+            *) printf '%s\n' "$ORACLE_SSH_KNOWN_HOSTS" > "$stage/known_hosts"; strict=yes ;;
+          esac
+          unset ORACLE_SSH_KNOWN_HOSTS
+          ssh_args=(-i "$stage/ssh.key" -o IdentitiesOnly=yes -o BatchMode=yes
+                    -o ConnectTimeout=12 -o ServerAliveInterval=20 -o ServerAliveCountMax=3
+                    -o "StrictHostKeyChecking=$strict" -o "UserKnownHostsFile=$stage/known_hosts")
+
+          age -d -i "$stage/ssh.key" -o "$stage/identity" studio-identity.age
+          age -d -i "$stage/identity" -o "$stage/Studio.zip" studio.zip.age
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$stage/Studio.zip" | sha256sum --check --status
+          remote=$(ssh "${ssh_args[@]}" "$TARGET" 'umask 077; mktemp -d /tmp/music-studio.XXXXXXXX')
+          [[ "$remote" =~ ^/tmp/music-studio\.[A-Za-z0-9]{8}$ ]]
+          clean_remote() {
+              ssh "${ssh_args[@]}" "$TARGET" "rm -rf -- '$remote'" || true
+              rm -rf -- "$stage"
+          }
+          trap clean_remote EXIT
+          scp "${ssh_args[@]}" "$stage/Studio.zip" "$TARGET:$remote/Studio.zip"
+          ssh "${ssh_args[@]}" "$TARGET" "bash -s -- '$remote' '$ARCHIVE_SHA256'" <<'REMOTE'
+          set -Eeuo pipefail
+          stage=$1
+          printf '%s  %s\n' "$2" "$stage/Studio.zip" | sha256sum --check --status
+          python3 -m zipfile -e "$stage/Studio.zip" "$stage"
+          active=$(readlink -f /opt/music-publisher-studio/current)
+          [[ "$active" == /opt/music-publisher-studio/releases/* && -x "$active/.venv/bin/python" ]]
+          [[ $(systemctl show -p WorkingDirectory --value music-publisher-studio.service) == /opt/music-publisher-studio/current ]]
+          for unit in music-publisher-studio.service caddy.service nuvio.service flight-radar-gateway.service; do
+              systemctl is-active --quiet "$unit"
+          done
+          peers=$(systemctl show -p MainPID --value nuvio.service flight-radar-gateway.service caddy.service)
+          cd "$stage/Music-Publisher-Studio"
+          if ! "$active/.venv/bin/python" -m unittest discover -s tests -p test_chatgpt.py > "$stage/illustrations-test.log" 2>&1; then
+              tail -n 24 "$stage/illustrations-test.log" >&2
+              exit 1
+          fi
+          echo 'Oracle isolated test passed: consent, image import, all artwork formats and distribution job gate.'
+          sudo -n bash deploy/oci/install.sh
+          [[ $(systemctl show -p MainPID --value nuvio.service flight-radar-gateway.service caddy.service) == "$peers" ]]
+          curl --noproxy '*' -fsS --max-time 8 http://127.0.0.1:3000/_oracle/health >/dev/null
+          curl --noproxy '*' -fsS --max-time 8 http://127.0.0.1:18080/health >/dev/null
+          echo 'Nuvio, Flight Radar and Caddy kept their original processes.'
+          REMOTE
+          base=https://studio.141-145-215-202.nip.io
+          curl --noproxy '*' -fsS --max-time 15 "$base/.well-known/oauth-protected-resource/chatgpt/mcp" |
+              python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["resource"]==sys.argv[1]+"/chatgpt/mcp" and "campaigns:artwork" in j["scopes_supported"]' "$base"
+          [[ $(curl --noproxy '*' -sS --max-time 15 -o /dev/null -w '%{http_code}' "$base/chatgpt/mcp") == 401 ]]
+          asset=$(curl --noproxy '*' -fsS --max-time 15 "$base/" | python3 -c 'import re,sys; print(re.search(r"/assets/[-_.A-Za-z0-9]+[.]js",sys.stdin.read()).group())')
+          curl --noproxy '*' -fsS --max-time 15 "$base$asset" | python3 -c 'import sys; s=sys.stdin.read(); assert "Wait for the ChatGPT illustration" in s'
+          echo 'Public illustrations setting, OAuth discovery and MCP protection verified.'
