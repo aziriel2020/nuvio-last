@@ -1,0 +1,28 @@
+name: Android poster latency probe
+on:
+  push:
+    branches: [test/android-poster-latency-20261229]
+    paths: ['diagnostics/PosterProbe.java', 'diagnostics/run.sh']
+permissions:
+  contents: read
+jobs:
+  measure:
+    timeout-minutes: 16
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Enable emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash diagnostics/run.sh
