@@ -28,7 +28,9 @@ export function catalogPaths(now = new Date(), iteration = 0) {
       .map(profile => catalogPath(profile, 'all', 'all', month))
   ];
   const rotation = ((iteration % GENRES.length) + GENRES.length) % GENRES.length;
-  const view = VIEWS[rotation % VIEWS.length];
+  // GENRES.length is divisible by VIEWS.length. Shift the view each
+  // full turn so every genre gets all four views instead of always the same one.
+  const view = VIEWS[(rotation + Math.floor(Math.abs(iteration) / GENRES.length)) % VIEWS.length];
   const rotating = [
     catalogPath('', view, 'all', 'today'),
     catalogPath('', view, 'all', 'yesterday'),
@@ -65,6 +67,7 @@ export async function run({ now = new Date(), iteration = Math.floor(Date.now() 
   const deadline = startedAt + TIME_BUDGET_MS;
   const catalogDeadline = startedAt + CATALOG_BUDGET_MS;
   const posters = new Set();
+  const rows = [];
   const failures = [];
   let catalogs = 0;
   const paths = catalogPaths(now, iteration);
@@ -74,17 +77,27 @@ export async function run({ now = new Date(), iteration = Math.floor(Date.now() 
     try {
       const { metas } = await fetchJson(fetcher, path, Math.min(remaining, 8000));
       catalogs++;
-      const posterLimit = path === paths[0] ? 24 : 6;
-      for (const meta of (Array.isArray(metas) ? metas : []).slice(0, posterLimit)) {
-        if (posters.size >= MAX_POSTERS) break;
-        const url = localPosterUrl(meta);
-        if (url) posters.add(url);
-      }
+      const candidates = (Array.isArray(metas) ? metas : []).slice(0, 24)
+        .map(localPosterUrl).filter(Boolean);
+      if (path === paths[0]) {
+        for (const url of candidates) posters.add(url);
+      } else if (candidates.length) rows.push(candidates);
     } catch (error) {
       failures.push({ catalog: path, error: error.message });
     }
   }
 
+  // Reserve the opening screen, then distribute the remaining slots across
+  // distinct films. A repeated profile must not waste a slot. Rotate the
+  // tail so titles below the first screen also get a turn.
+  for (let i = 0; i < 24 && posters.size < MAX_POSTERS; i++) {
+    for (const row of rows) {
+      if (posters.size >= MAX_POSTERS) break;
+      if (i >= row.length) continue;
+      const index = i < 3 ? i : 3 + (i - 3 + Math.abs(iteration)) % (row.length - 3);
+      posters.add(row[index]);
+    }
+  }
   const urls = [...posters];
   const results = [];
   let cursor = 0;

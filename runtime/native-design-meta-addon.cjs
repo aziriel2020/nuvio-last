@@ -3,7 +3,7 @@
 // Metadata-only addon. No catalogs, no JPEG/SVG processing, no APK changes.
 // All artwork URLs point directly to TMDB's native image CDN.
 const { selectMovieLogo } = require('../regions/movies/src/logos.cjs');
-const { createSvgService } = require('./native-design-svg.cjs');
+const { createSvgService, validImage, remoteImage } = require('./native-design-svg.cjs');
 const { FILM_DETAILS_PROFILE, movieVectorCachePath } = require('./movie-vector-art.cjs');
 
 const ADDON_ID = 'com.nuvio.native.metadata.design';
@@ -211,23 +211,30 @@ function vectorPosterPattern(origin) {
   return origin + '/design-meta/art/{type}/{id}/{shape}.svg?v=' + FILM_DETAILS_PROFILE;
 }
 
-function indexedMovieTmdbId(id) {
-  // Films Mondiaux already indexes IMDb <-> TMDB in local SQLite. Avoid a
-  // network /find/<imdbId> before EVERY cold movie artwork render.
-  if (!/^tt\d{5,12}$/.test(id)) return null;
+function indexedMedia(id, series = false) {
+  const imdb = /^tt\d{5,12}$/.test(id);
+  const numeric = series ? /^tmdb:(?:tv:)?([1-9]\d{0,11})$/.exec(id) : /^tmdb:(?:movie:)?([1-9]\d{0,11})$/.exec(id);
+  if (!imdb && !numeric) return null;
   try {
-    const store = require('../regions/movies/index.cjs')._internals.reader();
-    const row = store?.row(id);
+    const handler = series ? require('../regions/series/index.cjs') : require('../regions/movies/index.cjs');
+    const store = handler._internals.reader();
+    const row = store?.row(imdb ? id : 'tmdb:' + numeric[1]);
     if (!row) return null;
-    const source = store.sources(row.id).find(s =>
-      s.source === 'tmdb' && s.imdb_id === id && Number.isSafeInteger(Number(s.source_id)));
+    const source = store.sources(row.id).find(s => s.source === 'tmdb' &&
+      (imdb ? s.imdb_id === id : Number(s.source_id) === Number(numeric[1])));
     const tmdbId = Number(source?.source_id);
-    return tmdbId > 0 ? tmdbId : null;
-  } catch { return null; } // No local index: use the existing TMDB /find path.
+    if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return null;
+    return { tmdbId, background: row.background, logo: row.logo, poster: row.poster };
+  } catch { return null; }
+}
+
+function indexedMovieTmdbId(id) {
+  return /^tt\d{5,12}$/.test(id) ? indexedMedia(id)?.tmdbId || null : null;
 }
 
 function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
-  movieIdResolver = indexedMovieTmdbId } = {}) {
+  movieIdResolver = indexedMovieTmdbId, movieIndex = indexedMedia,
+  seriesIndex = id => indexedMedia(id, true) } = {}) {
   const load = tmdb || ((path, params) => require('../regions/fr/api/index.js')._internals.tmdbFetch(path, params));
   const cache = new Map();
   // Experimental SVG preview is isolated from the normal metadata/poster paths.
@@ -240,7 +247,21 @@ function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
   const artworkDetails = new Map();
   const ARTWORK_DETAILS_TTL = 60 * 60 * 1000;
   const ARTWORK_DETAILS_MAX = 768;
-  function artworkData(request) {
+  // Local URLs are hints only. Never retain image bytes in the hour-long
+  // metadata cache. Only the request doing the cold lookup holds these promises.
+  let speculative = 0;
+  function startImages(row, early) {
+    const wide = row.background !== row.poster && typeof row.background === 'string'
+      ? row.background.replace('/t/p/original/', '/t/p/w1280/')
+        .replace(/\/t\/p\/w\d+\//, '/t/p/w1280/') : null;
+    for (const url of [wide, row.logo]) {
+      if (!validImage(url) || early.has(url) || speculative >= 12) continue;
+      speculative++;
+      early.set(url, remoteImage(url, imageFetcher).catch(() => null));
+    }
+  }
+
+  function artworkData(request, early) {
     const key = request.type + ':' + request.id;
     const cached = artworkDetails.get(key);
     if (cached && cached.until > now()) {
@@ -249,18 +270,30 @@ function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
       return cached.promise;
     }
     if (cached) artworkDetails.delete(key);
-    const promise = Promise.resolve().then(() => {
-      const indexedId = request.type === 'movie' && /^tt\d{5,12}$/.test(request.id)
-        ? movieIdResolver(request.id) : null;
-      const lookup = Number.isSafeInteger(indexedId) && indexedId > 0
-        ? { ...request, id: 'tmdb:movie:' + indexedId } : request;
-      return fetchDetails(lookup, load);
-    });
-    const entry = { promise, until: now() + ARTWORK_DETAILS_TTL };
+    const movie = request.type === 'movie';
+    const prefix = movie ? 'tmdb:movie:' : 'tmdb:tv:';
+    let row;
+    let indexedId;
+    if (early && !movie) row = seriesIndex(request.id);
+    else if (early && movieIdResolver === indexedMovieTmdbId) row = movieIndex(request.id);
+    else if (movie && request.id.startsWith('tt')) indexedId = movieIdResolver(request.id);
+    indexedId = row?.tmdbId ?? indexedId;
+    const lookup = Number.isSafeInteger(indexedId) && indexedId > 0
+      ? { ...request, id: prefix + indexedId } : request;
+    const canonical = request.type + ':' + lookup.id.replace(/^tmdb:(?:(?:movie|tv):)?/, prefix);
+    let entry = artworkDetails.get(canonical);
+    if (!entry || entry.until <= now()) {
+      if (row) startImages(row, early);
+      const promise = Promise.resolve().then(() => fetchDetails(lookup, load));
+      entry = { promise, until: now() + ARTWORK_DETAILS_TTL };
+      artworkDetails.set(canonical, entry);
+      promise.catch(() => {
+        for (const [alias, value] of artworkDetails) if (value === entry) artworkDetails.delete(alias);
+      });
+    }
     artworkDetails.set(key, entry);
-    promise.catch(() => { if (artworkDetails.get(key) === entry) artworkDetails.delete(key); });
     while (artworkDetails.size > ARTWORK_DETAILS_MAX) artworkDetails.delete(artworkDetails.keys().next().value);
-    return promise;
+    return entry.promise;
   }
   async function handle(req, res, origin) {
     const url = new URL(req.url, origin);
@@ -296,8 +329,9 @@ function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
       catch { return respond(res, 400, { error: 'Invalid ID' }); }
       const request = parseId(artworkRequest[1], id);
       if (!request) return respond(res, 400, { error: 'Invalid ID or media type' });
+      const early = globalArt && url.searchParams.get('v') === FILM_DETAILS_PROFILE ? new Map() : null;
       try {
-        const data = await artworkData(request);
+        const data = await artworkData(request, early);
         if (!data?.id) return respond(res, 404, { error: 'Metadata unavailable' });
         const isMovie = request.type === 'movie';
         const background = tmdbImage(data.backdrop_path, 'w1280')
@@ -315,7 +349,7 @@ function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
           latestEpisode: isMovie ? null : latestAiredEpisode(data),
         };
         const meta = {
-          id: request.id,
+          id: (isMovie ? 'tmdb:movie:' : 'tmdb:tv:') + data.id,
           type: request.type,
           name: safeString(isMovie ? data.title || data.original_title : data.name || data.original_name, 200)
         };
@@ -325,7 +359,7 @@ function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
         const svg = await svgService.make(meta, artwork, {
           legacy: artworkProfile === 'oracle-vector-v2',
           large: artworkProfile === 'oracle-vector-v4' || filmDetails,
-          filmDetails
+          filmDetails, early
         });
         res.statusCode = 200;
         res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
@@ -336,6 +370,12 @@ function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
         return res.end(svg);
       } catch {
         return respond(res, 503, { error: 'SVG preview temporarily unavailable' });
+      } finally {
+        // Count both active downloads and buffered images against the limit.
+        if (early?.size) {
+          for (const pending of early.values()) pending.then(() => { speculative--; });
+          early.clear();
+        }
       }
     }
     const vectorHit = /^\/design-meta\/vector\/meta\/(movie|series)\/([^/]+)\.json$/.exec(route);

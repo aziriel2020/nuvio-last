@@ -80,6 +80,9 @@ export function edgeTtl(input) {
     return /-(?:today|tomorrow|yesterday|lastweek|nextweek)(?:\/|\.|$)/i.test(path)
       ? 60 : historyGraceMs(url) ? 900 : 300;
   }
+  // Only revisioned, immutable series art. Never persist series catalog data.
+  if (/^\/series(?:-v2)?\/(?:cover\.jpg|backdrop\.jpg|artwork\/(?:genre\/[a-z0-9-]+\.webp|backdrop\/[a-z0-9-]+\.jpg))$/.test(path)
+      && /^[-a-zA-Z0-9]{1,100}$/.test(url.searchParams.get('v') || '')) return GENERATED_ART_TTL;
   // Empty/error series responses must not become a cached successful catalog.
   if (/^\/(?:series(?:-v2)?|movies)\//.test(path)) return 0;
 
@@ -196,12 +199,7 @@ function regionCalendarInternals(url) {
 }
 
 function bytesToBase64(bytes) {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
-  }
-  return btoa(binary);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
 }
 
 async function staticAssetDataUri(request, env, assetPath) {
@@ -616,7 +614,7 @@ function cacheKeyFor(request, timeZone) {
 
   if (
     timeZone &&
-    (url.pathname.startsWith('/us/catalog/') || url.pathname.startsWith('/global/catalog/'))
+    /^\/(?:us|global|fr|tr)\/(?:[^/]+\/)*catalog\//.test(url.pathname)
   ) {
     url.searchParams.set('__nuvio_tz_cache', timeZone);
   }
@@ -687,7 +685,7 @@ async function invokeNodeHandler(request, timeZone) {
   });
 }
 
-// Coalesce identical cold posters and Films Monde catalog pages. Some clients
+// Coalesce identical public artwork and catalog reads across all profiles. Some clients
 // request the same period simultaneously; this keeps one SQLite/render pass
 // without changing cache freshness, addon IDs or approved visual assets.
 const artworkInFlight = new Map();
@@ -698,21 +696,32 @@ const MOVIE_ART_REFRESH_DELAY_MS = 60_000;
 const MAX_MOVIE_ART_REFRESH_KEYS = 512;
 const MAX_INFLIGHT_ARTWORK = 192;
 
-const COALESCED_ARTWORK_NAMES = new Set([
-  'poster.jpg', 'calendar-card.jpg', 'calendar-card.svg', 'desktop-content-card.jpg',
-  'shield-content-card.jpg', 'genre-folder-art.svg',
-  'platform-category-card.svg', 'platform-backdrop.svg',
-  'original.jpg', 'original.png'
-]);
+const PUBLIC_CATALOG = /^\/(?:fr|global|tr|us|series(?:-v2)?|movies)\/(?:(?:collections-only|mobile-desktop-collections|native-bridge(?:\/mobile)?)\/)?catalog\/(?:movie|series)\//;
+const PUBLIC_ART = /^\/(?:fr|global|tr|us|series(?:-v2)?|movies|design-meta|design-plugin|images)\/.*\.(?:svg|jpe?g|png|webp)$/;
 
-function canCoalesceArtwork(request) {
-  if (request.method !== 'GET' || request.headers.has('authorization')) return false;
-  const url = new URL(request.url);
-  if (movieVectorCachePath(url)) return true;
-  const { pathname } = url;
-  if (/^\/movies\/(?:(?:collections-only|mobile-desktop-collections|native-bridge(?:\/mobile)?)\/)?catalog\/movie\//.test(pathname)) return true;
-  const name = pathname.split('/').pop();
-  return COALESCED_ARTWORK_NAMES.has(name);
+function publicRead(request) {
+  return request.method === 'GET' &&
+    !['authorization','cookie','range','if-none-match','if-modified-since','x-api-key']
+      .some(name => request.headers.has(name));
+}
+
+// Join before cache.match: even a warm disk hit would otherwise read both
+// metadata and image bytes once per simultaneous request.
+async function sharedRead(identity, read) {
+  const active = artworkInFlight.get(identity);
+  if (active) {
+    active.shared = true;
+    return withHeaders((await active.task).clone(), { 'X-Nuvio-Cache': 'COALESCED' });
+  }
+  if (artworkInFlight.size >= MAX_INFLIGHT_ARTWORK) return read();
+  const entry = { task: Promise.resolve().then(read), shared: false };
+  artworkInFlight.set(identity, entry);
+  try {
+    const response = await entry.task;
+    return entry.shared ? response.clone() : response;
+  } finally {
+    artworkInFlight.delete(identity);
+  }
 }
 
 async function dynamicResponse(request, env, ctx) {
@@ -722,6 +731,15 @@ async function dynamicResponse(request, env, ctx) {
   const ttl = request.method === 'GET' || request.method === 'HEAD' ? edgeTtl(url) : 0;
   const cache = typeof caches !== 'undefined' ? caches.default : null;
   const key = ttl > 0 && cache ? cacheKeyFor(request, timeZone) : null;
+  const read = () => readResponse(request, env, ctx, url, timeZone, ttl, cache, key);
+  if (!publicRead(request) || !(PUBLIC_ART.test(url.pathname) ||
+      PUBLIC_CATALOG.test(url.pathname) || url.pathname === '/collection-title.svg')) return read();
+  const identity = JSON.stringify([key?.url || request.url, timeZone,
+    request.headers.get('accept'), request.headers.get('accept-language')]);
+  return sharedRead(identity, read);
+}
+
+async function readResponse(request, env, ctx, url, timeZone, ttl, cache, key) {
   const vectorMovie = Boolean(movieVectorCachePath(url));
   const staleSeconds = vectorMovie ? MOVIE_VECTOR_GRACE : Math.max(ttl, 900);
   const cacheControl = `public, max-age=${ttl}, stale-while-revalidate=${staleSeconds}`;
@@ -765,55 +783,34 @@ async function dynamicResponse(request, env, ctx) {
     }
   }
 
-  // Cache misses for the same public image must share one upstream fetch
-  // and one render. Every caller receives an independent Response clone.
-  const singleflightKey = canCoalesceArtwork(request) ? key?.url || request.url : null;
-  const inFlight = singleflightKey ? artworkInFlight.get(singleflightKey) : null;
-  if (inFlight) {
-    const shared = await inFlight;
-    return withHeaders(shared.clone(), { 'X-Nuvio-Cache': 'COALESCED' });
+  let response;
+  if (/^\/(fr|global|tr|us)\/(?:platform-category-card\.svg|platform-backdrop\.svg)$/.test(url.pathname)) {
+    response = await servePlatformVisual(request, env, url);
+  } else if (/^\/(fr|tr|us)\/genre-folder-art\.svg$/.test(url.pathname)) {
+    response = await serveGenreFolderArt(request, env, url);
+  } else if (url.pathname.startsWith('/internal/')) {
+    response = new Response('Not found', { status: 404 });
+  } else {
+    response = await invokeNodeHandler(request, timeZone);
   }
 
-  const render = async () => {
-      let response;
-      if (/^\/(fr|global|tr|us)\/(?:platform-category-card\.svg|platform-backdrop\.svg)$/.test(url.pathname)) {
-        response = await servePlatformVisual(request, env, url);
-      } else if (/^\/(fr|tr|us)\/genre-folder-art\.svg$/.test(url.pathname)) {
-        response = await serveGenreFolderArt(request, env, url);
-      } else if (url.pathname.startsWith('/internal/')) {
-        response = new Response('Not found', { status: 404 });
-      } else {
-        response = await invokeNodeHandler(request, timeZone);
-      }
-    
-      let finalResponse = withHeaders(response, { 'X-Nuvio-Cache': 'MISS' });
-    
-      if (key && cache && finalResponse.ok && ttl > 0
-        && !/(?:no-store|private|max-age=0)(?:\b|,)/i.test(finalResponse.headers.get('cache-control') || '')) {
-        const headers = new Headers(finalResponse.headers);
-        headers.set('Cache-Control', cacheControl);
-        finalResponse = new Response(finalResponse.body, {
-          status: finalResponse.status,
-          statusText: finalResponse.statusText,
-          headers
-        });
-        const clone = finalResponse.clone();
-        if (ctx?.waitUntil) ctx.waitUntil(cache.put(key, clone));
-        else await cache.put(key, clone);
-      }
-    
-      return finalResponse;
-  };
+  let finalResponse = withHeaders(response, { 'X-Nuvio-Cache': 'MISS' });
 
-  if (!singleflightKey || artworkInFlight.size >= MAX_INFLIGHT_ARTWORK) return render();
-  const task = Promise.resolve().then(render);
-  artworkInFlight.set(singleflightKey, task);
-  try {
-    const result = await task;
-    return result.clone();
-  } finally {
-    if (artworkInFlight.get(singleflightKey) === task) artworkInFlight.delete(singleflightKey);
+  if (key && cache && finalResponse.ok && ttl > 0
+    && !/(?:no-store|private|max-age=0)(?:\b|,)/i.test(finalResponse.headers.get('cache-control') || '')) {
+    const headers = new Headers(finalResponse.headers);
+    headers.set('Cache-Control', cacheControl);
+    finalResponse = new Response(finalResponse.body, {
+      status: finalResponse.status,
+      statusText: finalResponse.statusText,
+      headers
+    });
+    const clone = finalResponse.clone();
+    if (ctx?.waitUntil) ctx.waitUntil(cache.put(key, clone));
+    else await cache.put(key, clone);
   }
+
+  return finalResponse;
 }
 
 export default {
@@ -834,7 +831,10 @@ export default {
 
     const url = new URL(request.url);
     const assetPath = localAssetPath(url);
-    if (assetPath) return serveLocalAsset(request, env, assetPath);
+    if (assetPath) {
+      const read = () => serveLocalAsset(request, env, assetPath);
+      return publicRead(request) ? sharedRead('asset:' + url.origin + assetPath, read) : read();
+    }
 
     return dynamicResponse(request, env, ctx);
   }

@@ -360,3 +360,76 @@ test('Films Mondiaux V4 resolves indexed IMDb IDs without a second TMDB /find re
   await addon.handle({url},next,'https://example.test');
   assert.deepEqual(paths,['/movie/456'],'repeat Shield artwork must not repeat details request');
 });
+
+test('Films Monde starts indexed images before details and shares work across IMDb and TMDB', async () => {
+  let details = 0;
+  const images = [];
+  const row = { tmdbId:456, background:'https://image.tmdb.org/t/p/w780/landscape.jpg',
+    logo:'https://image.tmdb.org/t/p/w500/logo.png' };
+  const addon = createAddon({
+    movieIndex: () => row,
+    tmdb: async path => {
+      assert.equal(path, '/movie/456');
+      assert.equal(images.length, 2);
+      details++;
+      return movie();
+    },
+    imageFetcher: async url => { images.push(url); return fakeImageResponse(url); }
+  });
+  const get = async id => {
+    const res = response();
+    await addon.handle({url:'/design-meta/art/movie/'+id+'/landscape.svg?v=oracle-vector-v4-film-details'},
+      res,'https://example.test');
+    assert.equal(res.statusCode,200);
+    return res.body;
+  };
+  const first = await get('tt1234567');
+  assert.equal(await get('tmdb:movie:456'), first);
+  assert.equal(await get('tmdb:456'), first);
+  assert.equal(details, 1);
+  assert.deepEqual(images,['https://image.tmdb.org/t/p/w1280/landscape.jpg',row.logo]);
+});
+
+test('Films Monde discards stale artwork hints and retries a failed speculative logo', async () => {
+  let logos = 0;
+  const addon = createAddon({
+    movieIndex: () => ({tmdbId:456,background:'https://image.tmdb.org/t/p/w780/old.jpg',
+      logo:'https://image.tmdb.org/t/p/w500/logo.png'}),
+    tmdb: async () => movie(),
+    imageFetcher: async url => {
+      if (url.endsWith('logo.png') && ++logos === 1) throw Error('offline');
+      return new Response(url.endsWith('/old.jpg')?'stale':'correct',{headers:{'content-type':'image/jpeg'}});
+    }
+  });
+  const res = response();
+  await addon.handle({url:'/design-meta/art/movie/tt1234567/landscape.svg?v=oracle-vector-v4-film-details'},
+    res,'https://example.test');
+  assert.equal(res.statusCode,200);
+  assert.equal(logos,2);
+  assert.ok(!res.body.includes(Buffer.from('stale').toString('base64')));
+  assert.ok(res.body.includes(Buffer.from('correct').toString('base64')));
+});
+
+test('V4 series use the local TV index and share one render across IMDb and TMDB', async () => {
+  const calls = [];
+  const addon = createAddon({
+    movieIndex: () => { throw Error('wrong database'); },
+    seriesIndex: () => ({tmdbId:456,background:'https://image.tmdb.org/t/p/w780/landscape.jpg'}),
+    imageFetcher: async url => { calls.push(url); return fakeImageResponse(url); },
+    tmdb: async path => {
+      calls.push(path);
+      return {id:456,name:'Drama',backdrop_path:'/landscape.jpg',number_of_seasons:3};
+    }
+  });
+  const get = async id => {
+    const res = response();
+    await addon.handle({url:'/design-meta/art/series/'+id+'/landscape.svg?v=oracle-vector-v4-film-details'},
+      res,'https://example.test');
+    assert.equal(res.statusCode,200);
+    return res.body;
+  };
+  const first = await get('tt1234567');
+  assert.equal(await get('tmdb:tv:456'),first);
+  assert.equal(await get('tmdb:456'),first);
+  assert.deepEqual(calls,['https://image.tmdb.org/t/p/w1280/landscape.jpg','/tv/456']);
+});

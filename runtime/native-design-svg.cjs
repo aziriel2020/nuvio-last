@@ -103,7 +103,7 @@ function createSvgService({fetcher=globalThis.fetch,now=Date.now}={}){
     cachedBytes-=entry.bytes||0;
     cache.delete(key);
   }
-  async function make(meta,art,{legacy=false,large=false,filmDetails=false}={}){
+  async function make(meta,art,{legacy=false,large=false,filmDetails=false,early=null}={}){
     const key=JSON.stringify([meta.id,meta.type,meta.name,art,legacy,large,filmDetails]);
     const hit=cache.get(key);
     if(hit&&hit.until>now()){
@@ -115,9 +115,12 @@ function createSvgService({fetcher=globalThis.fetch,now=Date.now}={}){
     const promise=(async()=>{
       // Fetch background and optional transparent wordmark concurrently. Before
       // this, a slow TMDB logo delayed the entire artwork by up to 3.5 seconds.
+      // Use a prefetched image only on an exact match with current TMDB data.
+      // Stale index hints and failed downloads cannot replace live artwork.
+      const load=async url=>(await early?.get(url)) || remoteImage(url,fetcher);
       const [bg,logo]=await Promise.all([
-        remoteImage(art.backdrop,fetcher),
-        validImage(art.logo)?remoteImage(art.logo,fetcher).catch(()=>null):Promise.resolve(null)
+        load(art.backdrop),
+        validImage(art.logo)?load(art.logo).catch(()=>null):Promise.resolve(null)
       ]);
       return legacy?renderSvgLegacy(meta,art,bg,logo):renderSvg(meta,art,bg,logo,{large,filmDetails});
     })();
