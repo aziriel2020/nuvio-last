@@ -23,7 +23,7 @@ public class PosterProbe {
   void checkRevision() throws Exception {
     String sha=json("/_oracle/health").getString("gitSha");
     log("revision="+sha);
-    if(!sha.equals("306faa7102475d27d305b79332f577fd1a92e949")) throw new IOException("Unexpected release");
+    if(!sha.equals("187775b04b383c4e07a894350b7798487a791893")) throw new IOException("Unexpected release");
   }
   void run() throws Exception {
       checkRevision();
@@ -91,6 +91,15 @@ public class PosterProbe {
     int count=0;long last=0;
     for(Future<Long> task:tasks)try{last=Math.max(last,task.get());count++;}catch(Exception e){log(region+" failed "+e);}
     long end=now();
+    int lines=0,headers=0,logos=0;
+    for(int i=0;i<Math.min(6,metas.length());i++){
+      JSONObject m=metas.getJSONObject(i);
+      String info=m.optString("releaseInfo","");
+      if(!info.isEmpty() && m.optString("description","").startsWith(info)) headers++;
+      if(m.optString("name","").contains("\n")) lines++;
+      if(!m.optString("logo","").isEmpty()) logos++;
+    }
+    log(region+" headers="+headers+" extraLines="+lines+" logos="+logos);
     log(region+" count="+count+" netMs="+last+" batchMs="+(end-begin)+" totalMs="+(end-start)+" pass="+(count==6&&end-begin<500));
   }
 }
