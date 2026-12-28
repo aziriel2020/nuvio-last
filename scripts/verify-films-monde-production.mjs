@@ -151,7 +151,7 @@ assert.deepEqual(native.metas.map(m=>[m.id,m.released,m.originalReleaseDate]),
 const direct=native.metas.filter(m=>/^https:\/\/(?:image\.tmdb\.org|artworks\.thetvdb\.com)\//.test(m.poster||'')).length;
 assert(direct>=Math.min(3,native.metas.length),'Native Bridge still sends Oracle posters instead of provider images');
 // Canonical Films Monde must no longer load Oracle-generated content JPEGs.
-// Nuvio Custom Posters applies V4 after fetching these direct image URLs.
+// Nuvio draws native labels over direct TMDB images.
 const forbiddenArt=/\/(?:calendar-card|desktop-content-card|content-card|shield-content-card)\.jpg|\/static\/assets\/generated-covers\//;
 for (const [name,catalog] of [['canonical',raw],['native bridge',native]]) {
   assert(catalog.metas.every(m=>!forbiddenArt.test(JSON.stringify(m))),
@@ -181,27 +181,15 @@ assert.match(obsoleteCover.headers.get('location')||'',/\/movies\/artwork\/genre
 const canonicalDirect=raw.metas.filter(m=>/^https:\/\/(?:image\.tmdb\.org|artworks\.thetvdb\.com)\//.test(m.poster||'')).length;
 assert(canonicalDirect>=Math.min(3,raw.metas.length),
   'Films Monde canonical catalog still emits Oracle posters instead of TMDB/TVDB originals');
-// Check the actual production V4 vector route, not the old JPEG plugin.
-const {data:designConfig}=await get('/design-plugin/config.json');
-assert.equal(designConfig.requiresModifiedApk,false);
-assert.equal(designConfig.jpegConversion,false);
-assert.equal(designConfig.posterPattern,
-  ORIGIN+'/design-meta/art/{type}/{id}/{shape}.svg?v=oracle-vector-v4-film-details');
-assert.equal(designConfig.originalBackup,ORIGIN+'/movies/nuvio-collections.json');
-let designPosterLoaded=false;
-for(const meta of raw.metas.slice(0,10)){
-  const url=designConfig.posterPattern.replace('{type}','movie')
-    .replace('{id}',encodeURIComponent(meta.id)).replace('{shape}','landscape');
-  const response=await fetch(url,{signal:AbortSignal.timeout(18000)});
-  if(response.status!==200){await response.body?.cancel();continue;}
-  assert.match(response.headers.get('content-type')||'',/^image\/svg\+xml/,
-    'V4 plugin must serve vector artwork, not a JPEG');
-  const svg=await response.text();
-  assert(svg.length>1000&&svg.includes('<svg')&&svg.includes('viewBox="0 0 1600 900"'),
-    'V4 plugin produced invalid SVG');
-  designPosterLoaded=true;break;
+// Native card contract: no image proxy, no transparent logo or custom SVG.
+for (const m of raw.metas) {
+  assert.equal(m.landscapePoster,undefined);
+  assert.equal(m.background,m.poster);
+  if(m.poster) assert.equal(new URL(m.poster).origin,'https://image.tmdb.org');
 }
-assert(designPosterLoaded,'V4 plugin failed to resolve any indexed Films Monde movie');
+const retired = await fetch(ORIGIN+'/design-meta/art/movie/tt1234567/landscape.svg?v=oracle-vector-v4-film-details');
+assert.equal(retired.status,410);
+const designPosterLoaded=false;
 const invalidPoster=await fetch(
   ORIGIN+'/design-meta/art/movie/invalid/landscape.svg?v=oracle-vector-v4-film-details');
 assert.equal(invalidPoster.status,400,'invalid V4 ID should fall back to native art');

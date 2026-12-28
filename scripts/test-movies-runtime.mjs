@@ -57,8 +57,8 @@ try {
     assert(data.metas.length > 0 && data.metas.length <= firstCatalog.pageSize);
     assert(data.metas.every((m) => m.posterShape === 'landscape'
       && m.poster === 'https://image.tmdb.org/t/p/w780/backdrop.jpg'
-      && m.background === 'https://image.tmdb.org/t/p/w1280/backdrop.jpg'
-      && m.landscapePoster === m.poster && m.banner === m.poster
+      && m.background === m.poster
+      && m.landscapePoster === undefined && m.banner === m.poster
       && !JSON.stringify(m).includes('/calendar-card.jpg')),
       'canonical Films Monde must deliver direct TMDB artwork, without server JPEG processing');
   }

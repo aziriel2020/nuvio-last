@@ -1,6 +1,5 @@
-import { animePoster, rememberAnime } from './anime-poster.mjs';
+import { nativeResponse } from './tmdb-native.mjs';
 import baseWorker from './router.mjs';
-import { relayOriginalImages } from './original-images.mjs';
 import {
   ANIME_RESILIENCE_REV,
   isGlobalAnimeResilienceRequest,
@@ -131,16 +130,11 @@ const mainRuntime = {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    const match = /^\/design-meta\/art\/series\/anilist(?::|%3[aA])([1-9]\d{0,9})\/landscape\.svg$/.exec(url.pathname);
-    if (match && request.method === 'GET' && url.searchParams.get('v') === 'oracle-vector-v4-film-details') {
-      const card = await animePoster(url.origin, 'anilist:' + match[1], req => baseWorker.fetch(req, env, ctx));
-      if (card) return card;
+    // Retired custom pattern. Fail fast so Coil retries the native URL.
+    if (/^\/design-meta\/art\/(movie|series)\/(?:tt\d+|(?:tmdb|anilist)(?::|%3A)(?:(?:movie|tv)(?::|%3A))?\d+)\/landscape\.svg$/i.test(url.pathname)
+        || url.pathname === '/design-plugin/poster.jpg') {
+      return new Response(null,{status:410,headers:{'Cache-Control':'no-store'}});
     }
-    const response = await mainRuntime.fetch(request, env, ctx);
-    if (request.method === 'GET' && response.ok &&
-        /^\/global\/(?:(?:collections-only|mobile-desktop-collections)\/)?catalog\/series\//.test(url.pathname)) {
-      try { rememberAnime(url.origin, (await response.clone().json()).metas); } catch {}
-    }
-    return relayOriginalImages(request, response);
+    return nativeResponse(request, await mainRuntime.fetch(request,env,ctx));
   }
 };

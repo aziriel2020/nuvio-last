@@ -95,9 +95,10 @@ try {
     const body = await response.json(); ids.push(...body.metas.map((m) => m.id));
     for (const meta of body.metas) {
       assert.equal(meta.posterShape, 'landscape');
-      assert.equal(new URL(meta.background).pathname, '/fr/calendar-card.jpg');
-      assert.equal(new URL(meta.banner).pathname, '/fr/desktop-content-card.jpg');
-      assert.equal(new URL(meta.background).searchParams.get('title'), meta.name);
+      assert.match(meta.background,/^https:\/\/image\.tmdb\.org\/t\/p\/w780\//);
+      assert.equal(meta.banner,meta.poster);
+      assert.equal(meta.landscapePoster,undefined);
+      assert.equal(meta.background,meta.poster);
     }
   }
   assert.equal(ids.length, 205); assert.equal(new Set(ids).size, 205);

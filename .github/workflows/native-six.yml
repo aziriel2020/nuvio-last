@@ -1,0 +1,22 @@
+name: Native TMDB six-image network check
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Deploy Oracle Production"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-native-six.mjs
