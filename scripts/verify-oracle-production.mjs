@@ -596,28 +596,33 @@ assert(
   `Original Premium has pixel-identical assets across different identities: ${JSON.stringify(crossIdentityDuplicateGroups.slice(0, 8))}`
 );
 
-// Explicit renderer routes requested for the migration contract.
-// Content-card validation must use a URL actually emitted by a live catalog so
-// its source artwork is real; a fabricated source-less URL is intentionally invalid.
-const liveDesktopContentVisual = flattenStrings([
-  ...animeSeriesMetas,
-  ...animeMovieMetas,
-  ...trCatalogResults.flatMap((row) => row.metas || [])
-]).find((value) => {
-  try {
-    const u = new URL(value);
-    return u.origin === ORIGIN && /\/desktop-content-card\.jpg$/.test(u.pathname) && Boolean(u.searchParams.get('src'));
-  } catch {
-    return false;
+// Verify real media from the native catalog, separately from Oracle folder art.
+const cards = [...animeSeriesMetas, ...animeMovieMetas, ...trCatalogResults.flatMap(row=>row.metas||[])];
+const live = new Set();
+for (const m of cards) {
+  assert(!m.landscapePoster, 'Native TV overlay blocked for '+m.id);
+  for (const key of ['poster','background','banner','logo','_rawPosterUrl']) {
+    if (m[key]) assert(/^https:\/\/image\.tmdb\.org\/t\/p\/w(?:500|780)\/[a-zA-Z0-9_-]+\.(?:jpe?g|webp|png)$/.test(m[key]),'Non-native '+key+' for '+m.id);
   }
-});
-assert(liveDesktopContentVisual, 'No emitted Desktop content-card URL with a real source was discovered');
-
+  if(m.poster) {
+    assert(m.poster===m.background && m.poster===m.banner,'Non-matching artwork '+m.id);
+    live.add(m.poster);
+  }
+}
+assert(live.size>0,'No live native TMDB artwork');
+const sample = [...live].slice(0,3);
+const checked = await Promise.allSettled(sample.map(async url=>{
+  const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(20000)});
+  assert(r.ok,'TMDB image HTTP '+r.status);
+  const info=await sharp(Buffer.from(await r.arrayBuffer())).metadata();
+  assert(info.width>0 && info.height>0,'Invalid native image');
+}));
+assert(checked.some(x=>x.status==='fulfilled'),'No valid TMDB image '+checked.map(x=>x.reason));
+console.log('Native posters validated',live.size);
 const explicitVisuals = [
   '/tr/platform-category-card.svg?provider=exxen&category=series',
   '/tr/platform-backdrop.svg?provider=exxen&type=series',
   '/tr/desktop-folder-card.jpg?provider=exxen&type=series&title=Exxen',
-  liveDesktopContentVisual,
   '/fr/genre-folder-art.svg?genre=action&variant=card&type=movie&label=Action',
   '/static/assets/platform-art/tr/exxen-card.jpg',
   '/static/assets/platform-art/tr/d-smart-go-backdrop.jpg',
