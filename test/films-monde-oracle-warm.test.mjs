@@ -71,3 +71,30 @@ test('warmer is bounded and starts after runtime health, with shutdown on rollba
   assert.match(updater, /systemctl disable nuvio-movies-warm.timer/);
   assert.match(updater, /systemctl enable --now nuvio-movies-warm.timer/);
 });
+
+test('warmer fills 72 slots despite overlapping profiles and rotates deeper films', async () => {
+  const sample = async iteration => {
+    const posters = new Set();
+    const paths = catalogPaths(now, iteration);
+    const fetcher = async url => {
+      const path = new URL(url).pathname;
+      const headers = { 'x-nuvio-origin':'oracle-vm' };
+      if (path === '/_oracle/health') return Response.json({ok:true,runtime:'oracle-vm'},{headers});
+      if (path.startsWith('/movies/')) {
+        const group = paths.indexOf(path);
+        const metas = Array.from({length:24}, (_,i) => ({
+          type:'movie',id:'tt'+(1000000 + (i < 6 ? 0 : group*100) + i),poster:'art'
+        }));
+        return Response.json({metas},{headers});
+      }
+      posters.add(path);
+      return new Response('<svg/>',{headers:{'content-type':'image/svg+xml'}});
+    };
+    const result = await run({now,iteration,fetcher});
+    assert.equal(result.finished,72);
+    assert.equal(posters.size,72);
+    assert.ok(posters.has('/design-meta/art/movie/tt1000023/landscape.svg'));
+    return posters;
+  };
+  assert.notDeepEqual(await sample(0),await sample(9));
+});
