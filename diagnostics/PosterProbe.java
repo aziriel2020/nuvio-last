@@ -20,13 +20,19 @@ public class PosterProbe {
   public static void main(String[] args) throws Exception {
     new PosterProbe().run();
   }
-  void run(){
+  void checkRevision() throws Exception {
+    String sha=json("/_oracle/health").getString("gitSha");
+    log("revision="+sha);
+    if(!sha.equals("306faa7102475d27d305b79332f577fd1a92e949")) throw new IOException("Unexpected release");
+  }
+  void run() throws Exception {
+      checkRevision();
       log("API="+Build.VERSION.SDK_INT+" "+Build.MODEL);
 
       for(String region:"movies series-v2 fr us tr global series".split(" ")){
         try{probe(region);}catch(Exception e){log(region+" ERROR "+e);}
       }
-      pool.shutdown();try{log("revision="+json("/_oracle/health").getString("gitSha"));}catch(Exception ignored){} log("PROBE_DONE");
+      pool.shutdown();checkRevision(); log("PROBE_DONE");
 
   }
   byte[] get(String u) throws Exception{
