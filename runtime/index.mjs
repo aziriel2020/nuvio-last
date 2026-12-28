@@ -1,3 +1,4 @@
+import { animePoster, rememberAnime } from './anime-poster.mjs';
 import baseWorker from './router.mjs';
 import { relayOriginalImages } from './original-images.mjs';
 import {
@@ -129,6 +130,17 @@ const mainRuntime = {
 
 export default {
   async fetch(request, env, ctx) {
-    return relayOriginalImages(request, await mainRuntime.fetch(request, env, ctx));
+    const url = new URL(request.url);
+    const match = /^\/design-meta\/art\/series\/anilist(?::|%3[aA])([1-9]\d{0,9})\/landscape\.svg$/.exec(url.pathname);
+    if (match && request.method === 'GET' && url.searchParams.get('v') === 'oracle-vector-v4-film-details') {
+      const card = await animePoster(url.origin, 'anilist:' + match[1], req => baseWorker.fetch(req, env, ctx));
+      if (card) return card;
+    }
+    const response = await mainRuntime.fetch(request, env, ctx);
+    if (request.method === 'GET' && response.ok &&
+        /^\/global\/(?:(?:collections-only|mobile-desktop-collections)\/)?catalog\/series\//.test(url.pathname)) {
+      try { rememberAnime(url.origin, (await response.clone().json()).metas); } catch {}
+    }
+    return relayOriginalImages(request, response);
   }
 };
