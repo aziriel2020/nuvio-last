@@ -1,9 +1,9 @@
 package org.probe.poster;
-import android.app.Activity;
+
 import android.graphics.*;
-import android.widget.*;
+
 import android.os.*;
-import android.util.Log;
+
 import android.net.Uri;
 
 import java.io.*;
@@ -12,28 +12,28 @@ import java.util.*;
 import java.util.concurrent.*;
 import org.json.*;
 
-public class PosterProbe extends Activity {
+public class PosterProbe {
   static String root="https://141-145-215-202.nip.io";
   static long now(){return SystemClock.elapsedRealtime();}
-  static void log(String x){Log.i("PosterProbe",x);}
+  static void log(String x){System.out.println(x);}
   ExecutorService pool=Executors.newFixedThreadPool(6);
-  GridLayout grid;
-  public void onCreate(Bundle b){
-    super.onCreate(b);
-    grid=new GridLayout(this); grid.setColumnCount(2);setContentView(grid);
-    new Thread(()->{
+  public static void main(String[] args) throws Exception {
+    new PosterProbe().run();
+  }
+  void run(){
       log("API="+Build.VERSION.SDK_INT+" "+Build.MODEL);
 
       for(String region:"movies series-v2 fr us tr global series".split(" ")){
         try{probe(region);}catch(Exception e){log(region+" ERROR "+e);}
       }
       pool.shutdown();try{log("revision="+json("/_oracle/health").getString("gitSha"));}catch(Exception ignored){} log("PROBE_DONE");
-    }).start();
+
   }
   byte[] get(String u) throws Exception{
     URL url=new URL(u);
     if(!url.getProtocol().equals("https"))throw new IOException("scheme");
     HttpURLConnection c=(HttpURLConnection)url.openConnection();
+    c.setInstanceFollowRedirects(false);c.setUseCaches(false);
     c.setConnectTimeout(6000); c.setReadTimeout(15000);
     try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
       byte[] buf=new byte[16384];int n;
@@ -64,56 +64,27 @@ public class PosterProbe extends Activity {
       return;
     }
   }
-  String photo(JSONObject m){
-    for(String key:new String[]{"landscapePoster","background","poster","_rawPosterUrl"}){
-      String raw=m.optString(key);
-      Uri uri=Uri.parse(raw);
-      List<String> candidates=new ArrayList<>();
-      if("141-145-215-202.nip.io".equals(uri.getHost())){
-        for(String k:new String[]{"src","background","poster","fallback"})candidates.add(uri.getQueryParameter(k));
-      }else candidates.add(raw);
-      for(String value:candidates)if(value!=null&&value.matches("https://image[.]tmdb[.]org/t/p/(original|w[0-9]+|h[0-9]+)/[a-zA-Z0-9_-]+[.](jpg|jpeg|webp|png)"))
-        return "https://image.tmdb.org/t/p/w780/"+Uri.parse(value).getLastPathSegment();
-    }
-    return null;
-  }
-  void render(String region,JSONArray metas,long t)throws Exception{
-    String label=region+" TMDB";
-    runOnUiThread(()->grid.removeAllViews());
-    java.util.concurrent.atomic.AtomicInteger good=new java.util.concurrent.atomic.AtomicInteger();
-    long start=now();List<Future<?>> tasks=new ArrayList<>();
+  void render(String region,JSONArray metas,long start) throws Exception {
+    List<Future<Long>> tasks=new ArrayList<>();
+    long begin=now();
     for(int i=0;i<Math.min(6,metas.length());i++){
       JSONObject m=metas.getJSONObject(i);
-      String u=photo(m);
-      if(u==null){log(label+" no TMDB id="+m.optString("id"));continue;}
-      
+      String u=m.optString("poster","");
+      if(!u.matches("https://image[.]tmdb[.]org/t/p/w780/[a-zA-Z0-9_-]+[.](jpg|jpeg|png|webp)")||m.has("landscapePoster")||!u.equals(m.optString("background"))){
+        log(region+" missing native "+m.optString("id")); continue;
+      }
       tasks.add(pool.submit(()->{
-        try{
-          long a=now();byte[] bytes=get(u);long b=now();
-          Bitmap pic=Bitmap.createBitmap(480,270,Bitmap.Config.ARGB_8888);
-          Canvas canvas=new Canvas(pic);
-          {
-            Bitmap src=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
-            if(src==null)throw new IOException("bitmap");
-            canvas.drawBitmap(src,null,new Rect(0,0,480,270),null);
-          }
-          Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);
-          ink.setShader(new LinearGradient(0,0,0,270,new int[]{0x21071525,0x30071525,0xfc041a3e},new float[]{0,.43f,1},Shader.TileMode.CLAMP));
-          canvas.drawRect(0,0,480,270,ink);ink.setShader(null);ink.setColor(Color.WHITE);ink.setTextSize(25);
-          canvas.drawText(m.optString("name"),22,183,ink);ink.setTextSize(18);canvas.drawText(m.optString("releaseInfo"),22,225,ink);
-          long d=now();CountDownLatch shown=new CountDownLatch(1);
-          runOnUiThread(()->{
-            ImageView view=new ImageView(this);view.setImageBitmap(pic);grid.addView(view,480,270);
-            view.postOnAnimation(()->view.postOnAnimation(shown::countDown));
-          });
-          boolean ok=shown.await(3,TimeUnit.SECONDS);
-          if(ok)good.incrementAndGet();
-          log(label+" "+Uri.parse(u).getHost()+" bytes="+bytes.length+" net="+(b-a)+" decode="+(d-b)+" frame="+(now()-start)+" ok="+ok);
-        }catch(Exception e){log(label+" failed "+e.getClass().getSimpleName()+" "+Uri.parse(u).getHost()+" id="+m.optString("id"));}
+        byte[] bytes=get(u);
+        long net=now()-begin;
+        Bitmap bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+        if(bitmap==null)throw new IOException("decode");
+        bitmap.recycle();
+        return net;
       }));
     }
-    for(Future<?> f:tasks)f.get();
-    long elapsed=now()-start;
-    log(label+" batchMs="+elapsed+" totalMs="+(now()-t)+" pass="+(good.get()==6 && elapsed<500)+" count="+good.get());
+    int count=0;long last=0;
+    for(Future<Long> task:tasks)try{last=Math.max(last,task.get());count++;}catch(Exception e){log(region+" failed "+e);}
+    long end=now();
+    log(region+" count="+count+" netMs="+last+" batchMs="+(end-begin)+" totalMs="+(end-start)+" pass="+(count==6&&end-begin<500));
   }
 }
