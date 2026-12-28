@@ -70,12 +70,13 @@ test('Oracle release tests run before the final public build and atomic switch',
   assert.doesNotMatch(updater, /build:cloudflare|test:cloudflare|wrangler/i);
 });
 
-test('V4 production warms vector posters and disables legacy France card generation', () => {
+test('V4 production disables poster warming and disables legacy France card generation', () => {
   assert.match(service, /Environment=CALENDAR_CARDS=false/);
   assert.match(service, /Environment=NUVIO_V4_NATIVE_ART=1/);
   assert.match(updater, /systemctl disable nuvio-movies-warm.timer/);
   assert.match(updater, /systemctl stop nuvio-movies-warm.timer/);
-  assert.match(updater, /systemctl enable --now nuvio-movies-warm.timer/);
+  assert.doesNotMatch(updater, /systemctl enable --now nuvio-movies-warm.timer/);
+  assert.match(updater, /systemctl disable --now nuvio-movies-warm.timer/);
 });
 
 test('Oracle bootstrap exposes only SSH, HTTP and HTTPS', () => {

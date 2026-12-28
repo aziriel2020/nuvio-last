@@ -69,7 +69,8 @@ test('warmer is bounded and starts after runtime health, with shutdown on rollba
   assert.match(timer, /OnUnitActiveSec=4min/);
   assert.match(updater, /systemctl stop nuvio-movies-warm.timer nuvio-movies-warm.service/);
   assert.match(updater, /systemctl disable nuvio-movies-warm.timer/);
-  assert.match(updater, /systemctl enable --now nuvio-movies-warm.timer/);
+  assert.doesNotMatch(updater, /systemctl enable --now nuvio-movies-warm.timer/);
+  assert.match(updater, /systemctl disable --now nuvio-movies-warm.timer/);
 });
 
 test('warmer fills 72 slots despite overlapping profiles and rotates deeper films', async () => {
