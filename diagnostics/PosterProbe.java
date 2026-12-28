@@ -61,7 +61,7 @@ public class PosterProbe extends Activity {
       if(metas.length()==0)continue;
       render(region,metas,false,t);
       render(region,metas,true,now());
-      if(region.equals("movies")){render(region,metas,true,now());render(region,metas,false,now());}
+      if(true){render(region,metas,true,now());render(region,metas,false,now());}
       return;
     }
   }
@@ -72,6 +72,7 @@ public class PosterProbe extends Activity {
     for(int i=0;i<Math.min(6,metas.length());i++){
       JSONObject m=metas.getJSONObject(i);
       String u=vector?root+"/design-meta/art/"+m.optString("type")+"/"+Uri.encode(m.optString("id"))+"/landscape.svg?v=oracle-vector-v4-film-details":m.optString("poster");
+      if(vector) log(label+" ID="+m.optString("id")+" poster="+Uri.parse(m.optString("poster")).getPath()+" keys="+m.names());
       tasks.add(pool.submit(()->{
         try{
           long a=now();byte[] bytes=get(u);long b=now();
@@ -91,7 +92,7 @@ public class PosterProbe extends Activity {
           });
           boolean ok=shown.await(3,TimeUnit.SECONDS);
           log(label+" "+Uri.parse(u).getHost()+" bytes="+bytes.length+" net="+(b-a)+" decode="+(d-b)+" frame="+(now()-start)+" ok="+ok);
-        }catch(Exception e){log(label+" failed "+e.getClass().getSimpleName()+" "+Uri.parse(u).getHost());}
+        }catch(Exception e){log(label+" failed "+e.getClass().getSimpleName()+" "+Uri.parse(u).getHost()+" id="+m.optString("id"));}
       }));
     }
     for(Future<?> f:tasks)f.get();
