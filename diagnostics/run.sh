@@ -4,7 +4,6 @@ bt=$(ls -d "$ANDROID_HOME"/build-tools/[0-9]* | sort -V | tail -1)
 sdk="$ANDROID_HOME/platforms/android-35/android.jar"
 export PATH="$bt:$PATH"
 mkdir classes dex
-curl -fsSL --retry 2 https://repo.maven.apache.org/maven2/com/caverock/androidsvg/1.4/androidsvg-1.4.jar -o svg.jar
 cat >AndroidManifest.xml <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.probe.poster">
 <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
@@ -13,8 +12,8 @@ cat >AndroidManifest.xml <<'EOF'
 <activity android:name=".PosterProbe" android:exported="true"/>
 </application></manifest>
 EOF
-javac --release 11 -cp "$sdk:svg.jar" -d classes PosterProbe.java
-d8 --lib "$sdk" --min-api 28 --output dex classes/org/probe/poster/*.class svg.jar
+javac --release 11 -cp "$sdk" -d classes PosterProbe.java
+d8 --lib "$sdk" --min-api 28 --output dex classes/org/probe/poster/*.class
 aapt2 link -I "$sdk" --manifest AndroidManifest.xml -o probe.apk
 (cd dex && zip -q ../probe.apk classes.dex)
 zipalign -f 4 probe.apk aligned.apk
