@@ -409,3 +409,27 @@ test('Films Monde discards stale artwork hints and retries a failed speculative 
   assert.ok(!res.body.includes(Buffer.from('stale').toString('base64')));
   assert.ok(res.body.includes(Buffer.from('correct').toString('base64')));
 });
+
+test('V4 series use the local TV index and share one render across IMDb and TMDB', async () => {
+  const calls = [];
+  const addon = createAddon({
+    movieIndex: () => { throw Error('wrong database'); },
+    seriesIndex: () => ({tmdbId:456,background:'https://image.tmdb.org/t/p/w780/landscape.jpg'}),
+    imageFetcher: async url => { calls.push(url); return fakeImageResponse(url); },
+    tmdb: async path => {
+      calls.push(path);
+      return {id:456,name:'Drama',backdrop_path:'/landscape.jpg',number_of_seasons:3};
+    }
+  });
+  const get = async id => {
+    const res = response();
+    await addon.handle({url:'/design-meta/art/series/'+id+'/landscape.svg?v=oracle-vector-v4-film-details'},
+      res,'https://example.test');
+    assert.equal(res.statusCode,200);
+    return res.body;
+  };
+  const first = await get('tt1234567');
+  assert.equal(await get('tmdb:tv:456'),first);
+  assert.equal(await get('tmdb:456'),first);
+  assert.deepEqual(calls,['https://image.tmdb.org/t/p/w1280/landscape.jpg','/tv/456']);
+});

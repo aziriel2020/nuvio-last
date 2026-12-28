@@ -211,12 +211,13 @@ function vectorPosterPattern(origin) {
   return origin + '/design-meta/art/{type}/{id}/{shape}.svg?v=' + FILM_DETAILS_PROFILE;
 }
 
-function indexedMovie(id) {
+function indexedMedia(id, series = false) {
   const imdb = /^tt\d{5,12}$/.test(id);
-  const numeric = /^tmdb:(?:movie:)?([1-9]\d{0,11})$/.exec(id);
+  const numeric = series ? /^tmdb:(?:tv:)?([1-9]\d{0,11})$/.exec(id) : /^tmdb:(?:movie:)?([1-9]\d{0,11})$/.exec(id);
   if (!imdb && !numeric) return null;
   try {
-    const store = require('../regions/movies/index.cjs')._internals.reader();
+    const handler = series ? require('../regions/series/index.cjs') : require('../regions/movies/index.cjs');
+    const store = handler._internals.reader();
     const row = store?.row(imdb ? id : 'tmdb:' + numeric[1]);
     if (!row) return null;
     const source = store.sources(row.id).find(s => s.source === 'tmdb' &&
@@ -228,11 +229,12 @@ function indexedMovie(id) {
 }
 
 function indexedMovieTmdbId(id) {
-  return /^tt\d{5,12}$/.test(id) ? indexedMovie(id)?.tmdbId || null : null;
+  return /^tt\d{5,12}$/.test(id) ? indexedMedia(id)?.tmdbId || null : null;
 }
 
 function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
-  movieIdResolver = indexedMovieTmdbId, movieIndex = indexedMovie } = {}) {
+  movieIdResolver = indexedMovieTmdbId, movieIndex = indexedMedia,
+  seriesIndex = id => indexedMedia(id, true) } = {}) {
   const load = tmdb || ((path, params) => require('../regions/fr/api/index.js')._internals.tmdbFetch(path, params));
   const cache = new Map();
   // Experimental SVG preview is isolated from the normal metadata/poster paths.
@@ -269,13 +271,16 @@ function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
     }
     if (cached) artworkDetails.delete(key);
     const movie = request.type === 'movie';
-    const imdb = movie && request.id.startsWith('tt');
-    const useIndex = early && movieIdResolver === indexedMovieTmdbId;
-    const row = useIndex ? movieIndex(request.id) : null;
-    const indexedId = useIndex ? row?.tmdbId : (imdb ? movieIdResolver(request.id) : null);
+    const prefix = movie ? 'tmdb:movie:' : 'tmdb:tv:';
+    let row;
+    let indexedId;
+    if (early && !movie) row = seriesIndex(request.id);
+    else if (early && movieIdResolver === indexedMovieTmdbId) row = movieIndex(request.id);
+    else if (movie && request.id.startsWith('tt')) indexedId = movieIdResolver(request.id);
+    indexedId = row?.tmdbId ?? indexedId;
     const lookup = Number.isSafeInteger(indexedId) && indexedId > 0
-      ? { ...request, id: 'tmdb:movie:' + indexedId } : request;
-    const canonical = movie ? 'movie:' + lookup.id.replace(/^tmdb:(?:movie:)?/, 'tmdb:movie:') : key;
+      ? { ...request, id: prefix + indexedId } : request;
+    const canonical = request.type + ':' + lookup.id.replace(/^tmdb:(?:(?:movie|tv):)?/, prefix);
     let entry = artworkDetails.get(canonical);
     if (!entry || entry.until <= now()) {
       if (row) startImages(row, early);
@@ -324,7 +329,7 @@ function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
       catch { return respond(res, 400, { error: 'Invalid ID' }); }
       const request = parseId(artworkRequest[1], id);
       if (!request) return respond(res, 400, { error: 'Invalid ID or media type' });
-      const early = movieVectorCachePath(url) ? new Map() : null;
+      const early = globalArt && url.searchParams.get('v') === FILM_DETAILS_PROFILE ? new Map() : null;
       try {
         const data = await artworkData(request, early);
         if (!data?.id) return respond(res, 404, { error: 'Metadata unavailable' });
@@ -344,7 +349,7 @@ function createAddon({ tmdb, now = Date.now, imageFetcher = globalThis.fetch,
           latestEpisode: isMovie ? null : latestAiredEpisode(data),
         };
         const meta = {
-          id: isMovie ? 'tmdb:movie:' + data.id : request.id,
+          id: (isMovie ? 'tmdb:movie:' : 'tmdb:tv:') + data.id,
           type: request.type,
           name: safeString(isMovie ? data.title || data.original_title : data.name || data.original_name, 200)
         };
