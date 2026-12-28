@@ -67,7 +67,7 @@ try {
   }
   const v2Data = await (await get('/series-v2/catalog/series/series-fr-premieres-all-all.json')).json();
   assert.equal(v2Data.metas.length, 100);
-  assert(v2Data.metas.every((m) => new URL(m.background).pathname === '/fr/calendar-card.jpg'));
+  assert(v2Data.metas.every(m => ['https://image.tmdb.org/t/p/w780/backdrop.jpg','https://image.tmdb.org/t/p/w780/portrait.jpg'].includes(m.background) && m.background===m.poster && !m.landscapePoster));
   const v2Status = await (await get('/series-v2/status.json')).json();
   assert.equal(v2Status.version, V2_VERSION); assert.equal(v2Status.addonId, v2.id);
   assert.equal(v2Status.genreArtwork.total, 25);
@@ -95,9 +95,10 @@ try {
     const body = await response.json(); ids.push(...body.metas.map((m) => m.id));
     for (const meta of body.metas) {
       assert.equal(meta.posterShape, 'landscape');
-      assert.equal(new URL(meta.background).pathname, '/fr/calendar-card.jpg');
-      assert.equal(new URL(meta.banner).pathname, '/fr/desktop-content-card.jpg');
-      assert.equal(new URL(meta.background).searchParams.get('title'), meta.name);
+      assert.match(meta.background,/^https:\/\/image\.tmdb\.org\/t\/p\/w780\//);
+      assert.equal(meta.banner,meta.poster);
+      assert.equal(meta.landscapePoster,undefined);
+      assert.equal(meta.background,meta.poster);
     }
   }
   assert.equal(ids.length, 205); assert.equal(new Set(ids).size, 205);

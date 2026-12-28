@@ -184,7 +184,8 @@ if ! curl -fsS --max-time 5 http://127.0.0.1:3000/_oracle/health >/dev/null; the
   exit 1
 fi
 
-systemctl enable --now nuvio-movies-warm.timer || echo "Films Monde V4 warmer could not be started" >&2
+systemctl disable --now nuvio-movies-warm.timer
+systemctl stop nuvio-movies-warm.service || true
 
 mapfile -t OLD_RELEASES < <(find "$RELEASES" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | tail -n +4 | cut -d' ' -f2-)
 for old in "${OLD_RELEASES[@]:-}"; do

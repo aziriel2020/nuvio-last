@@ -69,7 +69,8 @@ test('warmer is bounded and starts after runtime health, with shutdown on rollba
   assert.match(timer, /OnUnitActiveSec=4min/);
   assert.match(updater, /systemctl stop nuvio-movies-warm.timer nuvio-movies-warm.service/);
   assert.match(updater, /systemctl disable nuvio-movies-warm.timer/);
-  assert.match(updater, /systemctl enable --now nuvio-movies-warm.timer/);
+  assert.doesNotMatch(updater, /systemctl enable --now nuvio-movies-warm.timer/);
+  assert.match(updater, /systemctl disable --now nuvio-movies-warm.timer/);
 });
 
 test('warmer fills 72 slots despite overlapping profiles and rotates deeper films', async () => {
@@ -130,4 +131,24 @@ test('AniList uses only the exact existing local poster and preserves JPEG bytes
     return new Response('source',{headers:{'content-type':'image/jpeg'}});
   });
   assert.ok((await image.text()).includes(Buffer.from('source').toString('base64')));
+});
+
+test('native catalogs expose the direct photo and local title slot on all seven routes', async () => {
+  const {nativeResponse}=await import('../runtime/tmdb-native.mjs');
+  const origin='https://test.invalid';
+  const photo='https://image.tmdb.org/t/p/w780/test.jpg';
+  const item={id:'tt1234567',type:'movie',name:'Test',releaseInfo:'2026',genres:['Drame'],
+    streamingProviders:['Arte'],logo:origin+'/transparent.svg',
+    poster:origin+'/fr/calendar-card.jpg?src='+encodeURIComponent(photo)};
+  for (const region of ['fr','global','us','tr','movies','series','series-v2']) {
+    for (const prefix of ['','native-bridge/','collections-only/','mobile-desktop-collections/','native-bridge/mobile/']) {
+      const req=new Request(origin+'/'+region+'/'+prefix+'catalog/movie/example.json');
+      const out=await nativeResponse(req,Response.json({metas:[item,{...item,poster:'https://other.invalid/a.jpg'}]}));
+      const {metas:[a,b]}=await out.json();
+      assert.equal(a.poster,photo);assert.equal(a.background,photo);
+      assert.equal(a.landscapePoster,undefined);assert.equal(a.logo,undefined);
+      assert.equal(a.name,item.name);assert.equal(a.releaseInfo,'2026  •  Arte  •  Drame');
+      assert.equal(b.poster,undefined);assert.equal(b.name,item.name);
+    }
+  }
 });

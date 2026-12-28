@@ -62,19 +62,18 @@ try {
       if (type === 'series') seriesItems += data.metas.length;
       for (const meta of data.metas) {
         assert.equal(meta.posterShape, 'landscape', meta.name);
-        assert.match(meta.logo, /\/global\/calendar-transparent-logo\.svg\?v=/, meta.name + ' no duplicate native title');
-        for (const field of ['background','landscapePoster','banner']) assert.equal(meta[field], meta.poster, meta.name + ' ' + field);
-        const url = new URL(meta.poster); assert.equal(url.origin, origin); assert.equal(url.pathname,'/global/desktop-content-card.jpg');
-        assert.equal(url.searchParams.get('provider'),'anime-asia');
-        if (!String(meta.id).startsWith('anilist:')) assert.equal(new URL(url.searchParams.get('src')).hostname,'image.tmdb.org',meta.name+' TMDb artwork');
+        assert.equal(meta.landscapePoster,undefined);
+        for (const field of ['background','banner','_rawPosterUrl']) assert.equal(meta[field],meta.poster);
+        if (meta.logo) assert.match(meta.logo,/^https:\/\/image\.tmdb\.org\/t\/p\//);
+        if (!meta.poster) { result.withoutTmdb=(result.withoutTmdb||0)+1; continue; }
+        assert.match(meta.poster,/^https:\/\/image\.tmdb\.org\/t\/p\/w780\//);
       }
-      for (const meta of data.metas.slice(0,2)) {
+      for (const meta of data.metas.filter(m=>m.poster).slice(0,2)) {
         if (sampled.has(meta.poster)) continue; sampled.add(meta.poster);
-        const r = await request(meta.poster);
-        assert.equal(r.headers.get('x-nuvio-anime-design'),'calendar-16x9-v1');
-        assert.equal(r.headers.get('x-nuvio-artwork-photo'),'ready',meta.name+' real artwork');
-        const bytes = Buffer.from(await r.arrayBuffer()); const info = await sharp(bytes).metadata();
-        assert.equal(info.format,'jpeg'); assert.equal(info.width,1600); assert.equal(info.height,900);
+        const r = await fetch(meta.poster,{redirect:'error',signal:AbortSignal.timeout(20000)});
+        assert.equal(r.status,200);
+        const info=await sharp(Buffer.from(await r.arrayBuffer())).metadata();
+        assert(info.width>0 && info.height>0);
         result.thumbnails++;
       }
     }
