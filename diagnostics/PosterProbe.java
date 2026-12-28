@@ -23,10 +23,11 @@ public class PosterProbe extends Activity {
     grid=new GridLayout(this); grid.setColumnCount(2);setContentView(grid);
     new Thread(()->{
       log("API="+Build.VERSION.SDK_INT+" "+Build.MODEL);
+
       for(String region:"movies series-v2 fr us tr global series".split(" ")){
         try{probe(region);}catch(Exception e){log(region+" ERROR "+e);}
       }
-      pool.shutdown();log("PROBE_DONE");
+      pool.shutdown();try{log("revision="+json("/_oracle/health").getString("gitSha"));}catch(Exception ignored){} log("PROBE_DONE");
     }).start();
   }
   byte[] get(String u) throws Exception{
@@ -61,18 +62,26 @@ public class PosterProbe extends Activity {
       if(metas.length()==0)continue;
       render(region,metas,false,t);
       render(region,metas,true,now());
-      if(true){render(region,metas,true,now());render(region,metas,false,now());}
+      render(region,metas,true,now());
+      render(region,metas,false,now());
+      pool.shutdown();
+      pool=Executors.newFixedThreadPool(6);
+      render(region+"-six",metas,false,now());
+      render(region+"-six",metas,true,now());
+      pool.shutdown();
+      pool=Executors.newFixedThreadPool(4);
       return;
     }
   }
   void render(String region,JSONArray metas,boolean vector,long t)throws Exception{
     String label=region+(vector?" V4":" native");
     runOnUiThread(()->grid.removeAllViews());
+    java.util.concurrent.atomic.AtomicInteger good=new java.util.concurrent.atomic.AtomicInteger();
     long start=now();List<Future<?>> tasks=new ArrayList<>();
     for(int i=0;i<Math.min(6,metas.length());i++){
       JSONObject m=metas.getJSONObject(i);
       String u=vector?root+"/design-meta/art/"+m.optString("type")+"/"+Uri.encode(m.optString("id"))+"/landscape.svg?v=oracle-vector-v4-film-details":m.optString("poster");
-      if(vector) log(label+" ID="+m.optString("id")+" poster="+Uri.parse(m.optString("poster")).getPath()+" keys="+m.names());
+      
       tasks.add(pool.submit(()->{
         try{
           long a=now();byte[] bytes=get(u);long b=now();
@@ -91,11 +100,13 @@ public class PosterProbe extends Activity {
             view.postOnAnimation(()->view.postOnAnimation(shown::countDown));
           });
           boolean ok=shown.await(3,TimeUnit.SECONDS);
+          if(ok)good.incrementAndGet();
           log(label+" "+Uri.parse(u).getHost()+" bytes="+bytes.length+" net="+(b-a)+" decode="+(d-b)+" frame="+(now()-start)+" ok="+ok);
         }catch(Exception e){log(label+" failed "+e.getClass().getSimpleName()+" "+Uri.parse(u).getHost()+" id="+m.optString("id"));}
       }));
     }
     for(Future<?> f:tasks)f.get();
-    log(label+" batchMs="+(now()-start)+" totalMs="+(now()-t));
+    long elapsed=now()-start;
+    log(label+" batchMs="+elapsed+" totalMs="+(now()-t)+" pass="+(good.get()==6 && elapsed<500)+" count="+good.get());
   }
 }
