@@ -16,7 +16,7 @@ public class PosterProbe extends Activity {
   static String root="https://141-145-215-202.nip.io";
   static long now(){return SystemClock.elapsedRealtime();}
   static void log(String x){Log.i("PosterProbe",x);}
-  ExecutorService pool=Executors.newFixedThreadPool(4);
+  ExecutorService pool=Executors.newFixedThreadPool(6);
   GridLayout grid;
   public void onCreate(Bundle b){
     super.onCreate(b);
