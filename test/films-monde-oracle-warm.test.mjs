@@ -147,8 +147,25 @@ test('native catalogs expose the direct photo and local title slot on all seven 
       const {metas:[a,b]}=await out.json();
       assert.equal(a.poster,photo);assert.equal(a.background,photo);
       assert.equal(a.landscapePoster,undefined);assert.equal(a.logo,undefined);
-      assert.equal(a.name,item.name);assert.equal(a.releaseInfo,'2026  •  Arte  •  Drame');
-      assert.equal(b.poster,undefined);assert.equal(b.name,item.name);
+      assert.equal(a.name,'Test\nFilm · 2026');assert.equal(a.releaseInfo,'Film  •  2026  •  Arte  •  Drame');
+      assert.equal(b.poster,undefined);assert.equal(b.name,a.name);
     }
   }
+});
+
+test('compact episode overlay and full info preserve search, details and synopsis',async()=>{
+  const {nativeResponse}=await import('../runtime/tmdb-native.mjs');
+  const item={type:'series',id:'tt1234567',name:'Exemple',episodeCode:'S02E04',released:'2026-12-01T00:00:00Z',
+    releaseInfo:'S02E04',description:'Synopsis',streamingProviders:['Arte','Max'],genres:['Drame','Crime'],
+    runtime:'45 min',seasonCount:2,imdbRating:'8.2'};
+  const read=async path=>(await nativeResponse(new Request('https://test.invalid/fr/'+path),
+    Response.json(path.startsWith('meta')?{meta:item}:{metas:[item]}))).json();
+  const row=(await read('catalog/series/example.json')).metas[0];
+  assert.equal(row.name,'Exemple\nS02E04 · 01/12/2026');
+  for(const field of ['Série','S02E04','01/12/2026','Arte','Max','Drame','Crime','45 min','2 saisons','★ 8.2/10']) {
+    assert.ok(row.releaseInfo.includes(field));assert.ok(row.description.includes(field));
+  }
+  assert.ok(row.description.endsWith('Synopsis'));
+  assert.equal((await read('catalog/series/example/search=Exemple.json')).metas[0].name,item.name);
+  assert.equal((await read('meta/series/tt1234567.json')).meta.name,item.name);
 });

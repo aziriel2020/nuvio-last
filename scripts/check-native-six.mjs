@@ -28,7 +28,10 @@ for(const region of ['movies','series-v2','fr','us','tr','global','series']){
     const results=await Promise.allSettled(tasks);
     const end=performance.now();
     const count=results.filter(r=>r.value==='ok').length;
-    console.log(JSON.stringify({region,path,count,missing:results.filter(r=>r.value==='missing').length,
+    console.log(JSON.stringify({region,path,count,
+      cardLines:metas.slice(0,6).filter(m=>m.name?.includes('\n')).length,
+      fullInfo:metas.slice(0,6).filter(m=>m.releaseInfo && m.description?.startsWith(m.releaseInfo)).length,
+      sample:metas[0] ? [metas[0].name,metas[0].releaseInfo] : null,missing:results.filter(r=>r.value==='missing').length,
       errors:results.filter(r=>r.status==='rejected').map(r=>r.reason.message),catalogMs:Math.round(start-t),
       sixMs:Math.round(end-start),totalMs:Math.round(end-t),pass:count===6 && end-start<500}));
     if(results.some(r=>r.status==='rejected'))process.exitCode=1;
