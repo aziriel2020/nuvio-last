@@ -98,3 +98,36 @@ test('warmer fills 72 slots despite overlapping profiles and rotates deeper film
   };
   assert.notDeepEqual(await sample(0),await sample(9));
 });
+
+test('all seven first screens stay bounded and only use local Oracle paths', async () => {
+  const {warmScreens}=await import('../scripts/first-screen.mjs');
+  let busy=0,max=0;
+  const fetcher=async(url,opts)=>{
+    assert.equal(new URL(url).origin,'http://127.0.0.1:3000');
+    assert.equal(opts.redirect,'error');
+    busy++;max=Math.max(max,busy);
+    await new Promise(r=>setImmediate(r));busy--;
+    const headers={'x-nuvio-origin':'oracle-vm'};
+    if(url.endsWith('manifest.json'))return Response.json({catalogs:[{type:'series',id:'all-all-2026-11'}]},{headers});
+    if(url.endsWith('.json'))return Response.json({metas:Array.from({length:20},(_,i)=>({
+      type:'series',id:'tmdb:tv:'+(i+1),poster:'https://example.invalid/global/desktop-content-card.jpg?id='+i
+    }))},{headers});
+    return new Response('image',{headers});
+  };
+  assert.deepEqual(await warmScreens({fetcher,now}),{rows:7,images:12,errors:0});
+  assert.equal(max,2);
+});
+
+test('AniList uses only the exact existing local poster and preserves JPEG bytes', async () => {
+  const {rememberAnime,animePoster}=await import('../runtime/anime-poster.mjs');
+  const origin='https://test.invalid';
+  const poster=origin+'/global/desktop-content-card.jpg?title=ABC';
+  rememberAnime(origin,[{type:'series',id:'anilist:123',poster},
+    {type:'series',id:'anilist:345',poster:'https://other.invalid/global/desktop-content-card.jpg'}]);
+  assert.equal(await animePoster(origin,'anilist:345',null),null);
+  const image=await animePoster(origin,'anilist:123',async req=>{
+    assert.equal(req.url,poster);
+    return new Response('source',{headers:{'content-type':'image/jpeg'}});
+  });
+  assert.ok((await image.text()).includes(Buffer.from('source').toString('base64')));
+});

@@ -90,7 +90,14 @@ class FileCache {
   async match(input) {
     const key=this.key(input);
     const url=typeof input==='string'?input:input?.url||String(input);
-    const grace = movieVectorCachePath(new URL(url)) ? MOVIE_VECTOR_GRACE * 1000 : historyGraceMs(url);
+    const parsed = new URL(url);
+    // Bridge the timer interval for monthly public rows while the router
+    // refreshes them. Never extend daily, search or personalized results.
+    const monthly = /^\/(?:fr|global|us|tr|movies)\/catalog\/(?:series|movie)\/[a-z0-9_-]+-20\d\d-\d\d\.json$/.test(parsed.pathname)
+      && [...parsed.searchParams.keys()].every(k => k.startsWith('__nuvio_'));
+    const seriesArt = /^\/design-meta\/art\/series\/[^/]+\/landscape\.svg$/.test(parsed.pathname);
+    const grace = movieVectorCachePath(parsed) ? MOVIE_VECTOR_GRACE * 1000 :
+      Math.max(historyGraceMs(url), monthly || seriesArt ? 240000 : 0);
     const now=Date.now();
     const usable=meta=>meta?.expiresAt && (
       meta.expiresAt>now ||

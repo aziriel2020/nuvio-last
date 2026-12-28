@@ -8,7 +8,7 @@ const { FILM_DETAILS_PROFILE, movieVectorPath } = movieVectorArt;
 const LOCAL = 'http://127.0.0.1:3000';
 const MAX_POSTERS = 72;
 const CATALOG_BUDGET_MS = 50_000;
-const TIME_BUDGET_MS = 165_000;
+const TIME_BUDGET_MS = 120_000;
 const CONCURRENCY = 2;
 const ZONE = 'Europe/Brussels';
 const VIEWS = ['all', 'streaming', 'vod', 'cinema'];
@@ -131,7 +131,8 @@ export async function run({ now = new Date(), iteration = Math.floor(Date.now() 
 }
 
 if (process.argv[1] && realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))) {
-  run().catch(error => {
+  import('./first-screen.mjs').then(m => m.warmScreens()).then(report => console.log('First screens', report))
+    .catch(error => console.warn('First screens', error.message)).then(() => run()).catch(error => {
     console.error('Oracle artwork warm failed:', error.message);
     process.exitCode = 1;
   });
