@@ -21,8 +21,15 @@ function asset(value, origin, keys) {
 function cdn(file,width) {
   return file ? 'https://image.tmdb.org/t/p/w'+width+'/'+file : undefined;
 }
-// Modern Home can hide the subtitle. Supply a short second title line on
-// browsing cards only and a complete synopsis header for the focused item.
+// Nuvio TV gives the landscape card a single subtitle line under its title.
+function serviceLabel(value) {
+  return value.replace(/^(?:amazon )?prime video$/i,'Prime Video')
+    .replace(/^amazon video$/i,'Amazon VOD')
+    .replace(/^paramount plus$/i,'Paramount+')
+    .replace(/^disney plus$/i,'Disney+')
+    .replace(/^apple tv plus$/i,'Apple TV+')
+    .replace(/^anime japon [＋+] corée$/i,'Anime JP/KR');
+}
 function cardInfo(item) {
   const clean = value => typeof value === 'string' ? value.replace(/\s+/g,' ').trim() : '';
   const list = values => [...new Set((Array.isArray(values)?values:[]).map(clean).filter(Boolean))];
@@ -35,7 +42,7 @@ function cardInfo(item) {
   const providers=list(item.streamingProviders);
   const genres=list(item.genres);
   const info=clean(item.releaseInfo);
-  const episode=clean(item.episodeCode) || info.match(/\bS\d{1,3}\s?E\d{1,4}\b|[ÉE]pisode\s+\d+/i)?.[0];
+  const episode=clean(item.episodeCode) || info.match(/\bS\d{1,3}\s?E\d{1,4}\b|\b[ÉE]p(?:isode)?\.?\s*\d+/i)?.[0];
   const date=displayDate(item.released);
   const premiere=displayDate(item.originalReleaseDate);
   const type=item.type==='movie'?'Film':item.type==='series'?'Série':'';
@@ -44,7 +51,20 @@ function cardInfo(item) {
   const count=Number(item.seasonCount ?? item.number_of_seasons);
   const seasons=Number.isInteger(count)&&count>0 ? count+(count===1?' saison':' saisons') : '';
   const duration=typeof item.runtime==='number' && item.runtime>0 ? item.runtime+' min' : clean(item.runtime);
-  const compact=[episode||type,date||premiere||info.match(/\b(?:19|20)\d{2}\b/)?.[0]||providers[0]||genres[0]||score].filter(Boolean);
+  const fields=info.split(/[•·]/).map(clean).filter(Boolean);
+  const day=/^(?:(?:LUN|MAR|MER|JEU|VEN|SAM|DIM) )?\d{1,2} [A-ZÀ-Ü]{3,9}\.?$/i;
+  const source=fields.length>1 ? fields.find(f=>!day.test(f) && !/^(?:\d|film$|série$)/i.test(f) && f!==episode && f!==type && !/^S\d+E\d+/i.test(f)) : '';
+  const provider=serviceLabel(source || providers[0] || '');
+  const when=(date||premiere).slice(0,5) || fields.find(f=>day.test(f)) || info.match(/\b(?:19|20)\d{2}\b/)?.[0];
+  const compact=[episode,when,provider].filter(Boolean);
+  const join=()=>compact.join(' · ');
+  if(join().length>28 && provider) {
+    const room=Math.max(1,28-(join().length-provider.length));
+    compact[compact.length-1]=provider.slice(0,room-1).trimEnd()+'…';
+  }
+  for(const extra of [score && score.split('/')[0],duration,genres[0]]) {
+    if(extra && [...compact,extra].join(' · ').length<=28) compact.push(extra);
+  }
   const parts=[];
   const add=value=>{
     if(value && !parts.some(x=>x.toLowerCase()===value.toLowerCase()))parts.push(value);
@@ -62,10 +82,10 @@ function cardInfo(item) {
   add(clean(item.status));
   add(clean(item.country));
   add(clean(item.language));
-  return {short:compact.length===2 ? compact.join(' · ') : '', full:parts.join('  •  ')};
+  return {short:join() || info || type, full:parts.join('  •  ')};
 }
 
-function project(item,origin,catalog,search=false) {
+function project(item,origin,catalog) {
   if(!item || typeof item!=='object') return item;
   const wideKeys=['src','background','poster','fallback'];
   const wide = [item.landscapePoster,item.background,item.banner,item.poster,item._rawPosterUrl]
@@ -82,10 +102,7 @@ function project(item,origin,catalog,search=false) {
   const {short,full}=cardInfo(item);
   if(catalog) {
     result.posterShape='landscape';
-    if(full) result.releaseInfo=full;
-    if(!search && short && item.name && !item.name.includes('\n')) {
-      result.name=item.name+'\n'+short;
-    }
+    if(short) result.releaseInfo=short;
   }
   if(full && (catalog || item.description)) {
     result.description=full+(item.description?'\n\n'+item.description:'');
@@ -105,8 +122,7 @@ export async function nativeResponse(request,response) {
   if (request.method!=='GET' || !routes.test(url.pathname) || !response.ok ||
       !response.headers.get('content-type')?.includes('application/json')) return response;
   const data=await response.json();
-  const search=url.searchParams.has('search') || /(?:\/|&)search(?:=|%3D)/i.test(url.pathname);
-  if(Array.isArray(data.metas)) data.metas=data.metas.map(m=>project(m,url.origin,true,search));
+  if(Array.isArray(data.metas)) data.metas=data.metas.map(m=>project(m,url.origin,true));
   if(data.meta) data.meta=project(data.meta,url.origin,false);
   const headers=new Headers(response.headers);
   for(const key of ['content-length','etag','content-encoding']) headers.delete(key);

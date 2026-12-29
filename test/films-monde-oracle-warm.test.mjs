@@ -147,13 +147,13 @@ test('native catalogs expose the direct photo and local title slot on all seven 
       const {metas:[a,b]}=await out.json();
       assert.equal(a.poster,photo);assert.equal(a.background,photo);
       assert.equal(a.landscapePoster,undefined);assert.equal(a.logo,undefined);
-      assert.equal(a.name,'Test\nFilm · 2026');assert.equal(a.releaseInfo,'Film  •  2026  •  Arte  •  Drame');
+      assert.equal(a.name,'Test');assert.equal(a.releaseInfo,'2026 · Arte · Drame');
       assert.equal(b.poster,undefined);assert.equal(b.name,a.name);
     }
   }
 });
 
-test('compact episode overlay and full info preserve search, details and synopsis',async()=>{
+test('compact episode subtitle and full info preserve search, details and synopsis',async()=>{
   const {nativeResponse}=await import('../runtime/tmdb-native.mjs');
   const item={type:'series',id:'tt1234567',name:'Exemple',episodeCode:'S02E04',released:'2026-12-01T00:00:00Z',
     releaseInfo:'S02E04',description:'Synopsis',streamingProviders:['Arte','Max'],genres:['Drame','Crime'],
@@ -161,11 +161,31 @@ test('compact episode overlay and full info preserve search, details and synopsi
   const read=async path=>(await nativeResponse(new Request('https://test.invalid/fr/'+path),
     Response.json(path.startsWith('meta')?{meta:item}:{metas:[item]}))).json();
   const row=(await read('catalog/series/example.json')).metas[0];
-  assert.equal(row.name,'Exemple\nS02E04 · 01/12/2026');
+  assert.equal(row.name,'Exemple');
+  assert.equal(row.releaseInfo,"S02E04 · 01/12 · Arte");
   for(const field of ['Série','S02E04','01/12/2026','Arte','Max','Drame','Crime','45 min','2 saisons','★ 8.2/10']) {
-    assert.ok(row.releaseInfo.includes(field));assert.ok(row.description.includes(field));
+    assert.ok(row.description.includes(field));
   }
   assert.ok(row.description.endsWith('Synopsis'));
   assert.equal((await read('catalog/series/example/search=Exemple.json')).metas[0].name,item.name);
   assert.equal((await read('meta/series/tt1234567.json')).meta.name,item.name);
+});
+
+test('landscape TV keeps the logo slot and fits the release under the unmodified title',async()=>{
+  const {nativeResponse}=await import('../runtime/tmdb-native.mjs');
+  const name='New York Police Judiciaire';
+  const item={name,type:'series',released:'2027-01-07',releaseInfo:'S26E08 • JEU 07 JANV • AMAZON PRIME VIDEO',
+    streamingProviders:['Amazon Prime Video','Canal+'],logo:'https://image.tmdb.org/t/p/w500/logo.png'};
+  for(const region of ['fr','us','tr','global','movies','series','series-v2']){
+    const out=await nativeResponse(new Request('https://test.invalid/'+region+'/catalog/series/test.json'),
+      Response.json({metas:[item,{...item,releaseInfo:'EP12 • JEU 07 JANV • 01:20 • ANIME JAPON + CORÉE'},
+        {...item,releaseInfo:'S03E10 • JEU 07 JANV • PARAMOUNT PLUS'}]}));
+    const {metas:[a,b,c]}=await out.json();
+    assert.equal(a.name,name);
+    assert.equal(a.logo,item.logo);
+    assert.equal(a.releaseInfo,'S26E08 · 07/01 · Prime Video');
+    assert.ok(a.description.includes('Canal+'));
+    assert.equal(b.releaseInfo,'EP12 · 07/01 · Anime JP/KR');
+    assert.equal(c.releaseInfo,'S03E10 · 07/01 · Paramount+');
+  }
 });
