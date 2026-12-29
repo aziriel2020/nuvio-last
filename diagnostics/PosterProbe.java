@@ -92,19 +92,16 @@ public class PosterProbe {
     for(Future<Long> task:tasks)try{last=Math.max(last,task.get());count++;}catch(Exception e){log(region+" failed "+e);}
     long end=now();
     int lines=0,headers=0,logos=0;
-    Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-    paint.setTextSize(30f);
-    float budget=paint.measureText("Série  •  S26E08 • JEU 07 JANV • AMAZ…");
-    int fit=0;
+
     for(int i=0;i<Math.min(6,metas.length());i++){
       JSONObject m=metas.getJSONObject(i);
       String info=m.optString("releaseInfo","");
       if(!info.isEmpty() && !m.optString("description","").isEmpty()) headers++;
       if(!m.optString("name","").contains("\n") && info.length()>0 && info.length()<=28) lines++;
-      if(!info.isEmpty() && paint.measureText("Série  •  "+info)<=budget) fit++;
+      log("LABEL "+region+" "+info);
       if(!m.optString("logo","").isEmpty()) logos++;
     }
-    log(region+" headers="+headers+" shortLabels="+lines+" estimatedFit="+fit+" logos="+logos);
+    log(region+" headers="+headers+" shortLabels="+lines+" logos="+logos);
     log(region+" count="+count+" netMs="+last+" batchMs="+(end-begin)+" totalMs="+(end-start)+" pass="+(count==6&&end-start<500));
   }
 }
