@@ -15,6 +15,14 @@ function fastContentCards(origin, meta, decorated) {
   if (!wide.searchParams.has('type')) wide.searchParams.set('type', meta.type || 'series');
   if (!wide.searchParams.has('append')) wide.searchParams.set('append', decorated.releaseInfo || '');
   if (!wide.searchParams.has('provider')) wide.searchParams.set('provider', meta.streamingProviders?.[0] || 'FRANCE');
+  // With calendar rendering disabled the backdrop is a direct URL. Preserve
+  // it as the primary image instead of passing only the portrait fallback.
+  if (!wide.searchParams.has('src')) {
+    const backdrop = [meta.background, meta.landscapePoster, old].find(value =>
+      typeof value === 'string' && /^https:\/\/image\.tmdb\.org\/t\/p\/(?:original|w\d+|h\d+)\/[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp)$/.test(value)
+      && value !== meta.poster);
+    if (backdrop) wide.searchParams.set('src', backdrop);
+  }
   if (meta.poster) wide.searchParams.set('fallback', meta.poster);
   // All three native thumbnail fields share one bitmap and one decoder entry.
   for (const field of ['poster', 'background', 'landscapePoster']) decorated[field] = wide.href;

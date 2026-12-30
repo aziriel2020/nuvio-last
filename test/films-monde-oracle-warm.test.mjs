@@ -209,3 +209,19 @@ test('Shield skips duplicate portrait assets and fits portrait-only cards', asyn
   const detail=new Request(origin+'/series-v2/meta/series/tt1234567.json');
   assert.equal((await (await nativeResponse(detail,Response.json({meta:item}))).json()).meta.poster,poster);
 });
+
+test('Oracle cards retain direct TMDB backdrops with CALENDAR_CARDS=false',async()=>{
+  const {fastContentCards}=await import('../regions/fr/api/fast-content-cards.cjs');
+  const {nativeResponse}=await import('../runtime/tmdb-native.mjs');
+  const origin='https://test.invalid';
+  const poster='https://image.tmdb.org/t/p/w500/portrait.jpg';
+  const background='https://image.tmdb.org/t/p/w1280/wide.jpg';
+  const item={type:'series',poster,background};
+  const req=new Request(origin+'/series-v2/catalog/series/month.json');
+  for(const source of [background,origin+'/fr/calendar-card.svg?src='+encodeURIComponent(background)]){
+    const card=fastContentCards(origin+'/fr',item,{...item,background:source});
+    const {metas:[row]}=await (await nativeResponse(req,Response.json({metas:[card]}))).json();
+    assert.equal(row.poster,background.replace('w1280','w780'));
+    assert.equal(row.landscapePoster,row.poster);
+  }
+});
