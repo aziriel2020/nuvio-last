@@ -19,8 +19,10 @@ for(const region of ['movies','series-v2','fr','us','tr','global','series']){
     const start=performance.now();
     const tasks=metas.slice(0,6).map(async m=>{
       if(!m.poster)return 'missing';
-      if(!/^https:\/\/image\.tmdb\.org\/t\/p\/w780\/[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$/.test(m.poster)
-         || m.background!==m.poster || m.landscapePoster || (m.logo && new URL(m.logo).origin!=='https://image.tmdb.org')) throw Error('wrong artwork');
+      const art=new URL(m.poster);
+      const fitted=art.origin===root && art.pathname==='/images/original.jpg' && art.searchParams.get('role')==='shield16x9';
+      if(!fitted && !/^https:\/\/image\.tmdb\.org\/t\/p\/w780\/[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$/.test(m.poster)
+         || m.background!==m.poster || m.landscapePoster!==m.poster || (m.logo && new URL(m.logo).origin!=='https://image.tmdb.org')) throw Error('wrong artwork');
       const r=await fetch(m.poster,{redirect:'error',signal:AbortSignal.timeout(15000)});
       if(!r.ok||!r.headers.get('content-type')?.startsWith('image/')||!(await r.arrayBuffer()).byteLength) throw Error('image HTTP '+r.status);
       return 'ok';

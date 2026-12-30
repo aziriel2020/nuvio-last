@@ -85,20 +85,35 @@ function cardInfo(item) {
   return {short:join() || info || type, full:parts.join('  •  ')};
 }
 
-function project(item,origin,catalog) {
+function shieldArtwork(item,origin) {
+  // Compare file names, since w500 and w780 can point at the same portrait.
+  const raw = asset(item._rawPosterUrl,origin,['fallback','poster','src']) ||
+    asset(item.poster,origin,['fallback','poster','src']);
+  const sources = [item.landscapePoster,item.background,item.banner,item.poster];
+  const wide = sources.map(v=>asset(v,origin,['src','background']))
+    .find(file=>file && file!==raw);
+  if(wide) return cdn(wide,780);
+  // A renderer can carry only a fallback poster. Never crop it to fill the row.
+  const only = raw || sources.map(v=>asset(v,origin,['fallback','poster'])).find(Boolean);
+  if(!only) return undefined;
+  return origin+'/images/original.jpg?role=shield16x9&src='+encodeURIComponent(cdn(only,780));
+}
+
+function project(item,origin,catalog,shield=false) {
   if(!item || typeof item!=='object') return item;
   const wideKeys=['src','background','poster','fallback'];
   const wide = [item.landscapePoster,item.background,item.banner,item.poster,item._rawPosterUrl]
     .map(v=>asset(v,origin,wideKeys)).find(Boolean);
   const portrait = asset(item._rawPosterUrl,origin,wideKeys) ||
     asset(item.poster,origin,['fallback','poster','src','background']) || wide;
-  const card=cdn(wide,780);
+  const card=shield ? shieldArtwork(item,origin) || cdn(wide,780) : cdn(wide,780);
   const result={...item,poster:catalog?card:cdn(portrait,500),
     background:catalog?card:cdn(wide,1280),banner:card,
     logo:cdn(asset(item.logo,origin,['src']),500),
     _rawPosterUrl:catalog?card:cdn(portrait,500)};
-  // Compose uses its native clearlogo/title only when landscapePoster is absent.
-  delete result.landscapePoster;
+  // Pin the TV artwork even when the client enriches the hero separately.
+  if(shield && card) result.landscapePoster=card;
+  else delete result.landscapePoster;
   const {short,full}=cardInfo(item);
   if(catalog) {
     result.posterShape='landscape';
@@ -122,7 +137,8 @@ export async function nativeResponse(request,response) {
   if (request.method!=='GET' || !routes.test(url.pathname) || !response.ok ||
       !response.headers.get('content-type')?.includes('application/json')) return response;
   const data=await response.json();
-  if(Array.isArray(data.metas)) data.metas=data.metas.map(m=>project(m,url.origin,true));
+  const shield=!url.pathname.includes('/mobile-desktop-collections/') && !url.pathname.includes('/native-bridge/mobile/');
+  if(Array.isArray(data.metas)) data.metas=data.metas.map(m=>project(m,url.origin,true,shield));
   if(data.meta) data.meta=project(data.meta,url.origin,false);
   const headers=new Headers(response.headers);
   for(const key of ['content-length','etag','content-encoding']) headers.delete(key);

@@ -139,14 +139,14 @@ test('native catalogs expose the direct photo and local title slot on all seven 
   const photo='https://image.tmdb.org/t/p/w780/test.jpg';
   const item={id:'tt1234567',type:'movie',name:'Test',releaseInfo:'2026',genres:['Drame'],
     streamingProviders:['Arte'],logo:origin+'/transparent.svg',
-    poster:origin+'/fr/calendar-card.jpg?src='+encodeURIComponent(photo)};
+    background:origin+'/fr/calendar-card.jpg?src='+encodeURIComponent(photo),poster:'https://image.tmdb.org/t/p/w500/portrait.jpg'};
   for (const region of ['fr','global','us','tr','movies','series','series-v2']) {
     for (const prefix of ['','native-bridge/','collections-only/','mobile-desktop-collections/','native-bridge/mobile/']) {
       const req=new Request(origin+'/'+region+'/'+prefix+'catalog/movie/example.json');
-      const out=await nativeResponse(req,Response.json({metas:[item,{...item,poster:'https://other.invalid/a.jpg'}]}));
+      const out=await nativeResponse(req,Response.json({metas:[item,{...item,background:null,poster:'https://other.invalid/a.jpg'}]}));
       const {metas:[a,b]}=await out.json();
       assert.equal(a.poster,photo);assert.equal(a.background,photo);
-      assert.equal(a.landscapePoster,undefined);assert.equal(a.logo,undefined);
+      assert.equal(a.landscapePoster,prefix.includes('mobile')?undefined:photo);assert.equal(a.logo,undefined);
       assert.equal(a.name,'Test');assert.equal(a.releaseInfo,'2026 · Arte · Drame');
       assert.equal(b.poster,undefined);assert.equal(b.name,a.name);
     }
@@ -171,7 +171,7 @@ test('compact episode subtitle and full info preserve search, details and synops
   assert.equal((await read('meta/series/tt1234567.json')).meta.name,item.name);
 });
 
-test('landscape TV keeps the logo slot and fits the release under the unmodified title',async()=>{
+test('landscape TV preserves the logo URL and fits the release under the unmodified title',async()=>{
   const {nativeResponse}=await import('../runtime/tmdb-native.mjs');
   const name='New York Police Judiciaire';
   const item={name,type:'series',released:'2027-01-07',releaseInfo:'S26E08 • JEU 07 JANV • AMAZON PRIME VIDEO',
@@ -188,4 +188,24 @@ test('landscape TV keeps the logo slot and fits the release under the unmodified
     assert.equal(b.releaseInfo,'EP12 · 07/01 · Anime JP/KR');
     assert.equal(c.releaseInfo,'S03E10 · 07/01 · Paramount+');
   }
+});
+
+test('Shield skips duplicate portrait assets and fits portrait-only cards', async()=>{
+  const {nativeResponse}=await import('../runtime/tmdb-native.mjs');
+  const origin='https://test.invalid';
+  const poster='https://image.tmdb.org/t/p/w500/portrait.jpg';
+  const duplicate=poster.replace('w500','w780');
+  const background='https://image.tmdb.org/t/p/w1280/wide.jpg';
+  const item={type:'series',poster,landscapePoster:duplicate,background};
+  const req=new Request(origin+'/series-v2/catalog/series/month.json');
+  const {metas:[a,b,c]}=await (await nativeResponse(req,Response.json({metas:[
+    item,{...item,background:duplicate},{poster:origin+'/fr/calendar-card.jpg?fallback='+encodeURIComponent(poster),banner:background}
+  ]}))).json();
+  assert.equal(a.poster,background.replace('w1280','w780'));
+  assert.equal(c.poster,a.poster);
+  assert.equal(b.landscapePoster,b.poster);
+  assert.equal(new URL(b.poster).searchParams.get('role'),'shield16x9');
+  assert.equal(new URL(b.poster).searchParams.get('src'),duplicate);
+  const detail=new Request(origin+'/series-v2/meta/series/tt1234567.json');
+  assert.equal((await (await nativeResponse(detail,Response.json({meta:item}))).json()).meta.poster,poster);
 });

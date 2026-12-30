@@ -3,7 +3,7 @@ const sharp = require('sharp');
 const { artworkCache } = require('./artwork-cache.cjs');
 const { isImageSource } = require('./image-source-rules.cjs');
 const REVISION = 'original-images-v1';
-const WIDTHS = { poster: 500, background: 1280, landscapePoster: 780, banner: 780, thumbnail: 500, logo: 500 };
+const WIDTHS = { shield16x9: 768, poster: 500, background: 1280, landscapePoster: 780, banner: 780, thumbnail: 500, logo: 500 };
 
 function imageUrl(origin, source, role, fallback) {
   if (!isImageSource(source)) return source;
@@ -32,7 +32,7 @@ function relayMediaImages(payload, origin) {
 function normalizeSource(source, role) {
   const url = new URL(source);
   if (url.hostname === 'image.tmdb.org') {
-    const size = role === 'background' ? 'w1280' : ['landscapePoster', 'banner'].includes(role) ? 'w780' : 'w500';
+    const size = role === 'background' ? 'w1280' : ['landscapePoster', 'banner', 'shield16x9'].includes(role) ? 'w780' : 'w500';
     url.pathname = url.pathname.replace(/\/t\/p\/(original|w\d+|h\d+)\//, (match, current) =>
       current.startsWith('w') && Number(current.slice(1)) <= Number(size.slice(1)) ? match : `/t/p/${size}/`);
     if (role === 'logo') url.pathname = url.pathname.replace(/\.svg$/, '.png');
@@ -69,6 +69,16 @@ async function handleOriginalImage(req, res, url) {
   try {
     const result = await artworkCache.render(JSON.stringify([REVISION, source, fallback, role]), async () => {
       const photo = await loadOriginal(source, fallback, role), width = WIDTHS[role];
+      if (role === 'shield16x9') {
+        const data = await artworkCache.raster(async () => {
+          const image = sharp(photo.bytes).rotate();
+          const height = width * 9 / 16;
+          const front = await image.clone().resize({ width, height, fit: 'inside' }).png().toBuffer();
+          return image.resize({ width, height, fit: 'cover' }).blur(22).modulate({ brightness: 0.48 })
+            .composite([{ input: front, gravity: 'centre' }]).jpeg({ quality: 90 }).toBuffer();
+        });
+        return { data, source: photo.source };
+      }
       // Keep an already-sized original JPEG byte-for-byte. Larger photos and
       // alternate bitmap formats are fitted without cropping or title overlays.
       const passthrough = !png && /^image\/jpe?g$/.test(photo.type) && photo.width <= width
