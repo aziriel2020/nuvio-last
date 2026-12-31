@@ -146,7 +146,7 @@ test('native catalogs expose the direct photo and local title slot on all seven 
       const out=await nativeResponse(req,Response.json({metas:[item,{...item,background:null,poster:'https://other.invalid/a.jpg'}]}));
       const {metas:[a,b]}=await out.json();
       assert.equal(a.poster,photo);assert.equal(a.background,photo);
-      assert.equal(a.landscapePoster,prefix.includes('mobile')?undefined:photo);assert.equal(a.logo,undefined);
+      assert.equal(a.landscapePoster,undefined);assert.equal(a.logo,undefined);
       assert.equal(a.name,'Test');assert.equal(a.releaseInfo,'2026 · Arte · Drame');
       assert.equal(b.poster,undefined);assert.equal(b.name,a.name);
     }
@@ -203,7 +203,8 @@ test('Shield skips duplicate portrait assets and fits portrait-only cards', asyn
   ]}))).json();
   assert.equal(a.poster,background.replace('w1280','w780'));
   assert.equal(c.poster,a.poster);
-  assert.equal(b.landscapePoster,b.poster);
+  assert.equal(b.landscapePoster,undefined);
+  assert.equal(b.background,b.poster);
   assert.equal(new URL(b.poster).searchParams.get('role'),'shield16x9');
   assert.equal(new URL(b.poster).searchParams.get('src'),duplicate);
   const detail=new Request(origin+'/series-v2/meta/series/tt1234567.json');
@@ -222,6 +223,8 @@ test('Oracle cards retain direct TMDB backdrops with CALENDAR_CARDS=false',async
     const card=fastContentCards(origin+'/fr',item,{...item,background:source});
     const {metas:[row]}=await (await nativeResponse(req,Response.json({metas:[card]}))).json();
     assert.equal(row.poster,background.replace('w1280','w780'));
-    assert.equal(row.landscapePoster,row.poster);
+    assert.equal(row.landscapePoster,undefined);
+    assert.equal(row.background,row.poster);
+    assert.equal(row.banner,row.poster);
   }
 });

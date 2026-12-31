@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Strict *live* Movies World production gate, unlike synthetic SQLite tests.
 import assert from 'node:assert/strict';
+import sharp from 'sharp';
 
 const ORIGIN = new URL(process.env.PUBLIC_ORIGIN || 'https://141-145-215-202.nip.io').origin;
 async function get(path) {
@@ -158,10 +159,33 @@ for (const [name,catalog] of [['canonical',raw],['native bridge',native]]) {
     name+' still references old server-side JPEG renderers');
 }
 
-// All populated image fields must be upstream, not only the first poster.
-// Modern Home may fetch landscapePoster and background before poster.
+// Accept a fitted portrait only after checking the original TMDB paths
+// on the detail route and decoding the actual Shield JPEG.
+const fitted = new Set();
 for (const [name, catalog] of [['canonical',raw],['native bridge',native]]) {
   for (const item of catalog.metas) {
+    const url = item.poster && new URL(item.poster);
+    if (url?.origin === ORIGIN) {
+      const src = url.searchParams.get('src');
+      assert.match(src, /^https:\/\/image\.tmdb\.org\/t\/p\/w780\/[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp)$/);
+      assert.equal(item.poster, ORIGIN+'/images/original.jpg?role=shield16x9&src='+encodeURIComponent(src));
+      assert.equal(item.background,item.poster);
+      assert.equal(item.banner,item.poster);
+      assert.equal(item.landscapePoster,undefined);
+      const key = item.id+'|'+item.poster;
+      if (!fitted.has(key)) {
+        const {data:{meta}}=await get('/movies/meta/movie/'+encodeURIComponent(item.id)+'.json');
+        const normalize = value => value?.replace(/\/t\/p\/(?:w\d+|original)\//,'/t/p/w780/');
+        assert.equal(normalize(meta.poster),src);
+        assert(!meta.background || normalize(meta.background)===src,'Backdrop lost for '+item.id);
+        const response = await fetch(item.poster,{redirect:'error',signal:AbortSignal.timeout(20000)});
+        assert.equal(response.status,200);
+        const info=await sharp(Buffer.from(await response.arrayBuffer())).metadata();
+        assert.deepEqual([info.format,info.width,info.height],['jpeg',768,432]);
+        fitted.add(key);
+      }
+      continue;
+    }
     for (const key of ['poster','background','landscapePoster','banner']) {
       if (item[key]) assert(/^https:\/\/(?:image\.tmdb\.org|artworks\.thetvdb\.com)\//.test(item[key]),
         name+' '+key+' is not direct TMDB/TVDB for '+item.id);
@@ -185,7 +209,7 @@ assert(canonicalDirect>=Math.min(3,raw.metas.length),
 for (const m of raw.metas) {
   assert.equal(m.landscapePoster,undefined);
   assert.equal(m.background,m.poster);
-  if(m.poster) assert.equal(new URL(m.poster).origin,'https://image.tmdb.org');
+  if(m.poster && !fitted.has(m.id+'|'+m.poster)) assert.equal(new URL(m.poster).origin,'https://image.tmdb.org');
 }
 const retired = await fetch(ORIGIN+'/design-meta/art/movie/tt1234567/landscape.svg?v=oracle-vector-v4-film-details');
 assert.equal(retired.status,410);

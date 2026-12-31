@@ -111,9 +111,9 @@ function project(item,origin,catalog,shield=false) {
     background:catalog?card:cdn(wide,1280),banner:card,
     logo:cdn(asset(item.logo,origin,['src']),500),
     _rawPosterUrl:catalog?card:cdn(portrait,500)};
-  // Pin the TV artwork even when the client enriches the hero separately.
-  if(shield && card) result.landscapePoster=card;
-  else delete result.landscapePoster;
+  // The native TV overlay requires this key to be absent. All card URLs
+  // above already point at the selected widescreen image.
+  delete result.landscapePoster;
   const {short,full}=cardInfo(item);
   if(catalog) {
     result.posterShape='landscape';
@@ -137,7 +137,7 @@ export async function nativeResponse(request,response) {
   if (request.method!=='GET' || !routes.test(url.pathname) || !response.ok ||
       !response.headers.get('content-type')?.includes('application/json')) return response;
   const data=await response.json();
-  const shield=!url.pathname.includes('/mobile-desktop-collections/') && !url.pathname.includes('/native-bridge/mobile/');
+  const shield=/^\/(?:series(?:-v2)?|movies)\//.test(url.pathname) && !url.pathname.includes('/mobile-desktop-collections/') && !url.pathname.includes('/native-bridge/mobile/');
   if(Array.isArray(data.metas)) data.metas=data.metas.map(m=>project(m,url.origin,true,shield));
   if(data.meta) data.meta=project(data.meta,url.origin,false);
   const headers=new Headers(response.headers);
