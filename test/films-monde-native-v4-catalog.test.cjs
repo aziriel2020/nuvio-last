@@ -31,6 +31,7 @@ test('Films Monde canonical catalog itself serves only original TMDB images, no 
   assert.equal(JSON.stringify(meta),originals,'source not mutated');
   const bridged=nativeBridgePayload({metas:[result]},'https://nuvio.example',{landscapeCatalog:true}).metas[0];
   assert.equal(bridged.poster,result.poster);
+  assert.equal(bridged._rawPosterUrl,P);
   assert.deepEqual(bridged.streamingProviders,result.streamingProviders);
 });
 
@@ -102,4 +103,19 @@ test('Films Monde cannot dynamically generate JPEGs even from obsolete installed
   assert.match(backdrop.headers.location,/\.webp\?/);
   assert.ok(!Object.hasOwn(require('../regions/movies/src/artwork.cjs'),'fallbackCard'),
     'Sharp/JPEG fallback must be deleted from Films Monde');
+});
+
+test('Shield receives the same direct backdrop on both film catalog routes',async()=>{
+  const {nativeResponse}=await import('../runtime/tmdb-native.mjs');
+  const origin='https://nuvio.example';
+  const metas=decorateMovieMetas(ORIGIN,[{id:'tt1234567',type:'movie',poster:P,background:B}],{});
+  for(const bridge of [false,true]){
+    const data=bridge?nativeBridgePayload({metas},origin,{landscapeCatalog:true}):{metas};
+    const path='/movies/'+(bridge?'native-bridge/':'')+'catalog/movie/test.json';
+    const response=await nativeResponse(new Request(origin+path),Response.json(data));
+    const [film]=(await response.json()).metas;
+    assert.equal(film.poster,'https://image.tmdb.org/t/p/w780/landscape.jpg');
+    assert.equal(film.background,film.poster);
+    assert.equal(film.landscapePoster,undefined);
+  }
 });

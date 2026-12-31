@@ -78,7 +78,10 @@ function rewriteArtwork(meta, origin, options = {}) {
       || resolveNativeImage(meta.background, 'landscapePoster', origin)
       || background;
     result.poster = wide;
-    if (poster && poster !== wide) result._rawPosterUrl = poster;
+    // A decorated film already uses the backdrop as poster. Resizing that
+    // URL to w500 must not overwrite its separate portrait reference.
+    const portrait = resolveNativeImage(meta._rawPosterUrl, 'poster', origin) || poster;
+    if (portrait && portrait !== wide) result._rawPosterUrl = portrait;
   }
   if (meta.landscapePoster !== undefined) {
     const wide = resolveNativeImage(meta.landscapePoster, 'landscapePoster', origin)
