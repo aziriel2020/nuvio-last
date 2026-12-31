@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { magnets } from './magnets.mjs';
 import http from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
@@ -324,6 +325,14 @@ async function oracleHealth() {
 }
 
 async function handle(req, res) {
+  if (req.url?.startsWith('/ad/')) {
+    const [status, body, location] = await magnets(req.url, req.method).catch(() => [502, {error:'Service indisponible'}]);
+    res.writeHead(status, {...(location ? {location} : {}), 'content-type':'application/json; charset=utf-8',
+      'cache-control':'private, no-store', 'access-control-allow-origin':'*',
+      'referrer-policy':'no-referrer'});
+    res.end(req.method === 'HEAD' ? undefined : JSON.stringify(body));
+    return;
+  }
   if (req.url === '/_oracle/health' || req.url?.startsWith('/_oracle/health?')) {
     const payload = Buffer.from(JSON.stringify(await oracleHealth()));
     res.writeHead(200, {
@@ -417,3 +426,4 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     setTimeout(() => process.exit(1), 10_000).unref();
   });
 }
+
